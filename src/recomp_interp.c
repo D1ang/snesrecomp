@@ -382,6 +382,8 @@ unsigned long recomp_timed_intercept_hits(void) { return s_intercept_hits; }
 /* Depth of native bodies currently running inside the timed loop. */
 static int s_timed_depth = 0;
 
+bool recomp_timed_native_active(void) { return s_timed_depth > 0; }
+
 bool recomp_timed_spin(int master_cycles) {
     Snes *sn = snesrecomp_get_snes();
     if (!s_timed_depth || !sn) return false;

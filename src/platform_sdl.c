@@ -21,7 +21,6 @@ static SDL_Window   *s_window   = NULL;
 static SDL_Renderer *s_renderer = NULL;
 static SDL_Texture  *s_texture  = NULL;
 static SDL_AudioDeviceID s_audio_dev = 0;
-static uint64_t      s_frame_start = 0;
 static int           s_cur_scale  = 0;   /* tracks live window-scale changes */
 static int           s_cur_filter = -1;  /* tracks live texture-filter changes */
 
@@ -62,8 +61,17 @@ static int          s_toast_h = 0;
 static TTF_Font *s_font = NULL;
 #endif
 
-/* NTSC frame time: ~16.6393 ms (60.098 Hz) */
-static const double FRAME_TIME_MS = 1000.0 / 60.098;
+/* Frame pacing: NTSC (60.098 Hz) until the cartridge says otherwise. */
+static double s_frame_rate = 60.098;
+static double s_next_frame; /* when the next frame is due, in counter ticks */
+
+/* Audio: 32040 Hz stereo, with about AUDIO_TARGET sample frames waiting. */
+#define AUDIO_RATE   32040
+#define AUDIO_TARGET (AUDIO_RATE * 64 / 1000) /* 64 ms */
+#define AUDIO_LIMIT  (AUDIO_RATE / 4)         /* 250 ms: never lag more */
+#define AUDIO_NUDGE  0.015                    /* max. rate correction */
+
+void platform_set_frame_rate(double hz) { s_frame_rate = hz; }
 
 static void show_toast(const char *msg) {
     snprintf(s_toast_msg, sizeof(s_toast_msg), "%s", msg);
@@ -292,7 +300,7 @@ bool platform_init(const char *window_title, int scale) {
     /* Initialize audio */
     SDL_AudioSpec want, have;
     SDL_memset(&want, 0, sizeof(want));
-    want.freq = 32040;
+    want.freq = AUDIO_RATE;
     want.format = AUDIO_S16;
     want.channels = 2;
     want.samples = 1024;
@@ -301,6 +309,8 @@ bool platform_init(const char *window_title, int scale) {
     s_audio_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (s_audio_dev > 0) {
         SDL_PauseAudioDevice(s_audio_dev, 0);
+    } else {
+        fprintf(stderr, "platform: no audio: %s\n", SDL_GetError());
     }
 
     SDL_SetRenderDrawColor(s_renderer, 0, 0, 0, 255);
@@ -320,7 +330,7 @@ bool platform_init(const char *window_title, int scale) {
     }
     if (menu_overlay_get_filter() != s_cur_filter) recreate_texture(menu_overlay_get_filter());
 
-    s_frame_start = SDL_GetPerformanceCounter();
+    s_next_frame = (double)SDL_GetPerformanceCounter();
     return true;
 }
 
@@ -372,24 +382,79 @@ void platform_present_frame(const uint8_t *framebuffer) {
     }
 }
 
+/* SNESRECOMP_AUDIO_LOG=1: every 300 frames, the frame rate, how far the sound
+ * lags (what is waiting to be played) and how often it ran dry or was cut. */
+static void audio_log(int queued, bool dry, bool cut, int produced) {
+    static long made;
+    static int on = -1, n, drys, cuts, lo = 1 << 30, hi;
+    static double sum;
+    static uint64_t t0;
+    if (on < 0) { on = getenv("SNESRECOMP_AUDIO_LOG") != NULL; t0 = SDL_GetPerformanceCounter(); }
+    if (!on) return;
+    made += produced;
+    sum += queued; drys += dry; cuts += cut;
+    if (queued < lo) lo = queued;
+    if (queued > hi) hi = queued;
+    if (++n % 300) return;
+    uint64_t t = SDL_GetPerformanceCounter();
+    double secs = (double)(t - t0) / (double)SDL_GetPerformanceFrequency();
+    double ms = 1000.0 / AUDIO_RATE;
+    fprintf(stderr, "audio: frame %d, %.2f frames/s, delay %.0f ms (%.0f-%.0f), "
+            "ran dry %d, cut %d, %.1f samples/frame\n", n, 300.0 / secs, sum / 300 * ms, lo * ms, hi * ms,
+            drys, cuts, made / 300.0);
+    made = 0;
+    t0 = t; sum = 0; lo = 1 << 30; hi = 0; drys = cuts = 0;
+}
+
+/* Queue one frame of sound. The game and the sound card run on different
+ * clocks, so the sound is stretched or squeezed a little (normally a small
+ * fraction of a percent, never more than AUDIO_NUDGE) to keep the amount
+ * waiting, which is the delay you hear, near AUDIO_TARGET. */
 void platform_queue_audio(const int16_t *samples, int sample_count) {
-    if (s_audio_dev > 0 && samples && sample_count > 0) {
-        uint32_t queued = SDL_GetQueuedAudioSize(s_audio_dev);
-        if (queued < 32040 * 2 * 2 * 4) { /* ~4 frames max */
-            float vol = menu_overlay_get_volume();   /* 1.0 when menu disabled */
-            if (vol >= 0.999f) {
-                SDL_QueueAudio(s_audio_dev, samples,
-                               (uint32_t)(sample_count * 2 * sizeof(int16_t)));
-            } else {
-                /* Scale by master volume into a temp buffer. */
-                static int16_t scaled[4096 * 2];
-                int n = sample_count * 2;
-                if (n > (int)(sizeof(scaled) / sizeof(scaled[0]))) n = sizeof(scaled) / sizeof(scaled[0]);
-                for (int i = 0; i < n; i++) scaled[i] = (int16_t)((int)samples[i] * vol);
-                SDL_QueueAudio(s_audio_dev, scaled, (uint32_t)(n * sizeof(int16_t)));
-            }
+    if (s_audio_dev == 0 || !samples || sample_count <= 0) return;
+
+    static int16_t out[2048 * 2];
+    static double carry;
+    static double level = AUDIO_TARGET; /* smoothed amount waiting */
+    int queued = (int)(SDL_GetQueuedAudioSize(s_audio_dev) / (2 * sizeof(int16_t)));
+    bool cut = queued > AUDIO_LIMIT;
+    audio_log(queued, queued == 0, cut, sample_count);
+    if (cut) {
+        SDL_ClearQueuedAudio(s_audio_dev);
+        queued = 0;
+    }
+    if (queued == 0) { /* start, or ran dry: leave room before the next gap */
+        memset(out, 0, sizeof(out));
+        for (int left = AUDIO_TARGET; left > 0; left -= 2048)
+            SDL_QueueAudio(s_audio_dev, out,
+                           (uint32_t)((left < 2048 ? left : 2048) * 2 * sizeof(int16_t)));
+        queued = AUDIO_TARGET;
+        level = AUDIO_TARGET;
+    }
+
+    level += (queued - level) * 0.05; /* the card takes it in large blocks */
+    double nudge = (AUDIO_TARGET - level) / AUDIO_TARGET * 0.01;
+    if (nudge > AUDIO_NUDGE) nudge = AUDIO_NUDGE;
+    if (nudge < -AUDIO_NUDGE) nudge = -AUDIO_NUDGE;
+    carry += sample_count * (1.0 + nudge);
+    int n = (int)carry;
+    carry -= n;
+    if (n > 2048) n = 2048;
+
+    float vol = menu_overlay_get_volume();   /* 1.0 when menu disabled */
+    if (vol > 0.999f) vol = 1.0f;
+    double step = (double)sample_count / n;
+    for (int i = 0; i < n; i++) {
+        double at = i * step;
+        int a = (int)at;
+        int b = a + 1 < sample_count ? a + 1 : a;
+        double t = at - a;
+        for (int c = 0; c < 2; c++) {
+            double v = samples[a * 2 + c] + (samples[b * 2 + c] - samples[a * 2 + c]) * t;
+            out[i * 2 + c] = (int16_t)(v * vol);
         }
     }
+    SDL_QueueAudio(s_audio_dev, out, (uint32_t)(n * 2 * sizeof(int16_t)));
 }
 
 /* Mouse motion accumulator (defined in input.c) */
@@ -427,16 +492,17 @@ bool platform_poll_events(void) {
     return true;
 }
 
+/* Wait until the next frame is due. Deadlines are counted from each other, so
+ * a late frame or an inexact sleep is made up instead of adding up. */
 void platform_frame_sync(void) {
     if (s_headless) return;   /* run as fast as the host allows */
-    uint64_t now = SDL_GetPerformanceCounter();
-    double elapsed_ms = (double)(now - s_frame_start) * 1000.0
-                        / (double)SDL_GetPerformanceFrequency();
-    double remaining = FRAME_TIME_MS - elapsed_ms;
-    if (remaining > 1.0) {
-        SDL_Delay((uint32_t)(remaining - 0.5));
-    }
-    s_frame_start = SDL_GetPerformanceCounter();
+    double freq = (double)SDL_GetPerformanceFrequency();
+    double frame = freq / s_frame_rate;
+    double now = (double)SDL_GetPerformanceCounter();
+    s_next_frame += frame;
+    if (now - s_next_frame > 4 * frame) s_next_frame = now; /* stalled */
+    double remaining_ms = (s_next_frame - now) * 1000.0 / freq;
+    if (remaining_ms >= 1.0) SDL_Delay((uint32_t)remaining_ms);
 }
 
 void platform_request_screenshot(void) {

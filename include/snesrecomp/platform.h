@@ -40,6 +40,9 @@ bool platform_poll_events(void);
 /* Wait to maintain ~60 Hz frame timing */
 void platform_frame_sync(void);
 
+/* Frames per second platform_frame_sync paces to (default: NTSC). */
+void platform_set_frame_rate(double hz);
+
 /* Request a PNG screenshot of the next presented frame (same path as F12).
  * Written to screenshot_NNNN.png in the working directory. */
 void platform_request_screenshot(void);

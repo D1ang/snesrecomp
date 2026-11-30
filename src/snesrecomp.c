@@ -11,6 +11,8 @@
 #include "ppu.h"
 #include "cart.h"
 #include "input.h"
+#include "apu.h"
+#include "dsp.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,9 +27,26 @@ static Snes *s_snes = NULL;
  * 478 — a 478-row buffer overflows by 4096 bytes into adjacent statics. */
 static uint8_t s_pixel_buf[512 * 480 * 4];
 
-/* Audio sample buffer (enough for one frame at 32040 Hz / 60 fps) */
-#define SAMPLES_PER_FRAME 534
-static int16_t s_audio_buf[SAMPLES_PER_FRAME * 2]; /* stereo */
+/* Audio sample buffer: the whole DSP ring (stereo). */
+#define DSP_RING 0x400
+static int16_t s_audio_buf[DSP_RING * 2];
+static uint16_t s_audio_read; /* DSP sample position handed out so far */
+
+/* Queue exactly the samples the DSP produced since the previous frame (about
+ * 641 per PAL frame, 534 per NTSC frame). */
+static void snesrecomp_output_audio(void) {
+    const Dsp *dsp = s_snes->apu->dsp;
+    uint16_t end = dsp->sampleOffset;
+    int n = (uint16_t)(end - s_audio_read);
+    if (n > DSP_RING) n = s_snes->palTiming ? 641 : 534; /* reset or state load */
+    for (int i = 0; i < n; i++) {
+        int at = (uint16_t)(end - n + i) & (DSP_RING - 1);
+        s_audio_buf[i * 2] = dsp->sampleBuffer[at * 2];
+        s_audio_buf[i * 2 + 1] = dsp->sampleBuffer[at * 2 + 1];
+    }
+    s_audio_read = end;
+    platform_queue_audio(s_audio_buf, n);
+}
 
 Snes *snesrecomp_get_snes(void) {
     return s_snes;
@@ -216,6 +235,9 @@ loaded:
     /* Re-point pixel output (reset clears it) */
     snes_setPixels(s_snes, s_pixel_buf);
 
+    /* A PAL game runs at 50 frames per second, whatever the monitor does. */
+    platform_set_frame_rate(s_snes->palTiming ? 50.007 : 60.098);
+
     printf("snesrecomp: ROM loaded successfully\n");
     { extern void romlog_init(uint32_t rom_size); romlog_init((uint32_t)size); }
     sram_files_init();
@@ -309,6 +331,17 @@ void snesrecomp_end_frame(void) {
     if (!s_snes) return;
     if (g_recomp_validating) { g_recomp_frame_touched = true; return; }
 
+    /* In the timed loop frames come from the emulated machine. A native routine
+     * that gets here waits for frames without being a framed intercept: from
+     * then on the timing (picture and sound) is wrong. */
+    extern bool recomp_timed_native_active(void);
+    static bool warned = false;
+    if (recomp_timed_native_active() && !warned) {
+        warned = true;
+        fprintf(stderr, "snesrecomp: native code presented its own frame "
+                "(intercept $%02X:%04X)\n", s_snes->cpu->k, s_snes->cpu->pc);
+    }
+
     /* Start-of-frame PPU bookkeeping (toggles evenFrame, resets mosaic, etc.) */
     ppu_handleFrameStart(s_snes->ppu);
     s_snes->input2->scopeLatched = false; /* reset Super Scope latch for new frame */
@@ -380,9 +413,8 @@ void snesrecomp_end_frame(void) {
     snes_setPixels(s_snes, s_pixel_buf);
 
     /* Catch up APU audio and extract samples */
-    int apu_cycles = (int)(s_snes->palTiming ? 534 : 534);
+    int apu_cycles = s_snes->palTiming ? 641 : 534;
     apu_runCycles(s_snes->apu, apu_cycles * 32);
-    snes_setSamples(s_snes, s_audio_buf, SAMPLES_PER_FRAME);
 
     /* Present video */
     snesrecomp_capture_tick();
@@ -390,7 +422,7 @@ void snesrecomp_end_frame(void) {
     platform_present_frame(s_pixel_buf);
 
     /* Queue audio */
-    platform_queue_audio(s_audio_buf, SAMPLES_PER_FRAME);
+    snesrecomp_output_audio();
 
     /* Frame sync */
     platform_frame_sync();
@@ -447,11 +479,10 @@ void snesrecomp_realframe_end(void) {
     if (!s_snes) return;
     snes_runFrame(s_snes);
     snes_setPixels(s_snes, s_pixel_buf);
-    snes_setSamples(s_snes, s_audio_buf, SAMPLES_PER_FRAME);
     snesrecomp_capture_tick();
     { extern void romlog_note_frame(void); romlog_note_frame(); }
     platform_present_frame(s_pixel_buf);
-    platform_queue_audio(s_audio_buf, SAMPLES_PER_FRAME);
+    snesrecomp_output_audio();
     platform_frame_sync();
 }
 

@@ -22,6 +22,13 @@ versions follow SemVer once the first one is tagged (none yet).
 - LakeSnes bumped to include LakeSnes#1 (#4).
 
 ### Fixed
+- Sound fell further and further behind (up to 4 seconds). Frames are now
+  paced against fixed deadlines at the cartridge's own rate (PAL 50 Hz instead
+  of about 60), the samples the DSP really produced are queued, and the output
+  rate is nudged (at most 1.5%) to keep about 64 ms waiting, never over 250 ms.
+  `SNESRECOMP_AUDIO_LOG=1` prints frame rate, delay and dropouts.
+- Native code that presents its own frame inside the timed loop is reported
+  (once) instead of silently distorting the timing.
 - SNES Mouse reported Left and Right swapped: the packet sends Right first
   (LakeSnes#1, picked up by #4). Every title using `SNES_INPUT_MOUSE` sees it.
 - `examples/minimal` did not link with SDL2main (no `SDL_main`): it now
