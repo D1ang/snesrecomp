@@ -53,6 +53,7 @@ uint8_t *g_bus_read_mark = NULL;
 extern bool g_romlog_on;
 void romlog_note_native(uint32_t adr);
 void romlog_note_write(uint32_t adr, uint8_t val);
+void romlog_note_wram_write(uint16_t addr);
 static inline void mark_wram_read(uint32_t off) {
     g_bus_read_mark[(off & 0x1FFFF) >> 3] |= (uint8_t)(1u << (off & 7));
 }
@@ -172,6 +173,7 @@ uint8_t bus_wram_read8(uint32_t offset) {
 void bus_wram_write8(uint32_t offset, uint8_t val) {
     Snes *snes = snesrecomp_get_snes();
     if (!snes) return;
+    if (g_romlog_on) romlog_note_wram_write((uint16_t)offset);   /* native writes count too */
     snes->ram[offset & 0x1FFFF] = val;
 }
 

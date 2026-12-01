@@ -120,6 +120,11 @@ static void dsp_log(void) {
     fprintf(stderr, "\n");
 }
 
+/* SNESRECOMP_WRITE_LOG=<hex addr>: how often the game writes that WRAM
+ * address, counted per frame. A routine that runs once a main-loop pass
+ * then says how many passes a frame holds, in any mode. */
+static unsigned long s_wcount_addr = 0xFFFFFFFF, s_wcount;
+
 /* SNESRECOMP_WRAM_LOG=<hex addr>[,<hex addr>...]: those WRAM words, one line
  * a frame. Two runs can then be compared word for word, which is how a flag
  * that the game computes from the input is checked against the genuine ROM. */
@@ -145,7 +150,8 @@ static void wram_log(void) {
     for (int i = 0; i < n; i++)
         fprintf(stderr, " %04X=%04X", addr[i],
                 (unsigned)(sn->ram[addr[i]] | sn->ram[(addr[i] + 1) & 0x1FFFF] << 8));
-    fprintf(stderr, "\n");
+    fprintf(stderr, " w=%lu\n", s_wcount);
+    s_wcount = 0;
 }
 
 void romlog_note_frame(void) {
@@ -214,8 +220,18 @@ static void note_dma_start(uint16_t reg, uint8_t val) {
     }
 }
 
+void romlog_note_wram_write(uint16_t a) {
+    if (s_wcount_addr == 0xFFFFFFFF) {
+        const char *p = getenv("SNESRECOMP_WRITE_LOG");
+        unsigned v;
+        s_wcount_addr = (p && sscanf(p, "%x", &v) == 1) ? v : 0xFFFFFFFE;
+    }
+    if (a == s_wcount_addr) s_wcount++;
+}
+
 void romlog_note_write(uint32_t adr, uint8_t val) {
     uint16_t a = (uint16_t)adr;
+    if (((adr >> 16) & 0x7F) == 0 || ((adr >> 16) & 0xFE) == 0x7E) romlog_note_wram_write(a);
     {   /* SNESRECOMP_APU_LOG=1: every byte the game writes to the sound chip. */
         static int on = -1;
         if (on < 0) on = getenv("SNESRECOMP_APU_LOG") != NULL;

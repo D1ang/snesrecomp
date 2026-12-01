@@ -72,6 +72,7 @@ bool snesrecomp_begin_frame(void);
  * framebuffer via SDL2, and syncs to ~60 Hz NTSC timing.
  */
 void snesrecomp_end_frame(void);
+void snesrecomp_wait_tick(void);
 
 /*
  * Real-frame path — run the genuine ROM via LakeSnes's full cycle-accurate

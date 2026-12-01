@@ -64,6 +64,11 @@ static void apu_catchup_if_port(Snes *snes, uint32_t adr) {
     uint16_t a = (uint16_t)adr;
     if (a >= 0x2140 && a <= 0x2143 && snes->apu) {
         apu_runCycles(snes->apu, 64);
+            /* A handshake polls these ports thousands of times a frame, so this
+         * hands the chip far more than a frame of its own time. Let the sound
+         * out a frame at a time, at the frame's pace, or the music would race
+         * ahead of the picture, overrun the sample ring and jump. */
+        snesrecomp_wait_tick();
     }
 }
 

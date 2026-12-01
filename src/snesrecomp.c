@@ -34,10 +34,32 @@ static uint16_t s_audio_read; /* DSP sample position handed out so far */
 
 /* Queue exactly the samples the DSP produced since the previous frame (about
  * 641 per PAL frame, 534 per NTSC frame). */
+/* apu->cycles at the last frame of sound handed out, shared by the frame end
+ * and the wait tick below so neither gives the chip time the other already did. */
+static uint32_t s_apu_frame_prev;
+
 static void snesrecomp_output_audio(void) {
     const Dsp *dsp = s_snes->apu->dsp;
     uint16_t end = dsp->sampleOffset;
     int n = (uint16_t)(end - s_audio_read);
+    {   /* SNESRECOMP_AUDIO_LOG: samples a frame, and how often the sound chip
+         * made more than the ring holds (those samples are lost: the chip was
+         * given more time than a frame between two drains). */
+        static int on = -1, k, lo = 1 << 30, hi, over;
+        static long total;
+        if (on < 0) on = getenv("SNESRECOMP_AUDIO_LOG") != NULL;
+        if (on) {
+            total += n;
+            if (n < lo) lo = n;
+            if (n > hi) hi = n;
+            over += n > DSP_RING;
+            if (++k % 300 == 0) {
+                fprintf(stderr, "samples: call %d, %d-%d per call, %d over the ring, %ld total\n",
+                        k, lo, hi, over, total);
+                lo = 1 << 30; hi = 0;
+            }
+        }
+    }
     if (n > DSP_RING) n = s_snes->palTiming ? 641 : 534; /* reset or state load */
     for (int i = 0; i < n; i++) {
         int at = (uint16_t)(end - n + i) & (DSP_RING - 1);
@@ -45,6 +67,7 @@ static void snesrecomp_output_audio(void) {
         s_audio_buf[i * 2 + 1] = dsp->sampleBuffer[at * 2 + 1];
     }
     s_audio_read = end;
+    s_apu_frame_prev = s_snes->apu->cycles;   /* the chip's time is accounted for */
     platform_queue_audio(s_audio_buf, n);
 }
 
@@ -327,6 +350,22 @@ static void snesrecomp_capture_tick(void) {
     }
 }
 
+/* A loop that polls the sound chip gives it time as it spins. On hardware
+ * that time is frames: the music plays on, the picture stays up and the
+ * answer comes when it comes. Here the spin runs inside one frame, so the
+ * chip could race a second ahead, more than the sample ring holds, and the
+ * music would jump when the frame finally ended. Such a loop calls this,
+ * which hands out the sound a frame at a time, at the frame's own pace.
+ * Nothing is drawn: the picture has not changed, and counting a frame here
+ * would shift every screenshot a test tour takes. */
+void snesrecomp_wait_tick(void) {
+    if (!s_snes || !s_snes->apu || g_recomp_validating) return;
+    long want = (s_snes->palTiming ? 641 : 534) * 32;
+    if ((long)(uint32_t)(s_snes->apu->cycles - s_apu_frame_prev) < want) return;
+    snesrecomp_output_audio();                /* which sets the clock forward */
+    platform_frame_sync();
+}
+
 void snesrecomp_end_frame(void) {
     if (!s_snes) return;
     if (g_recomp_validating) { g_recomp_frame_touched = true; return; }
@@ -417,14 +456,21 @@ void snesrecomp_end_frame(void) {
      * is still owed, or the chip would gain time every frame: it would play
      * too fast and too high, and the sound output would overrun. */
     {
-        static uint32_t prev;          /* apu->cycles at the end of the last frame */
         static long owed;
         long want = (s_snes->palTiming ? 641 : 534) * 32;
-        owed += want - (long)(uint32_t)(s_snes->apu->cycles - prev);
+        {   /* how much time the chip took this frame, against the frame's own */
+            static int on = -1, k;
+            if (on < 0) on = getenv("SNESRECOMP_AUDIO_LOG") != NULL;
+            long got = (long)(uint32_t)(s_snes->apu->cycles - s_apu_frame_prev);
+            if (on && ++k % 300 == 0)
+                fprintf(stderr, "apu: frame %d, %ld of %ld cycles this frame (%.2fx)\n",
+                        k, got, want, (double)got / want);
+        }
+        owed += want - (long)(uint32_t)(s_snes->apu->cycles - s_apu_frame_prev);
         if (owed > 4 * want) owed = 4 * want;      /* after a pause, do not race */
         if (owed < -2 * want) owed = -2 * want;
         if (owed > 0) owed -= apu_runCycles(s_snes->apu, (int)owed);
-        prev = s_snes->apu->cycles;
+            s_apu_frame_prev = s_snes->apu->cycles;
     }
 
     /* Present video */
