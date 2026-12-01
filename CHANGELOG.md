@@ -6,6 +6,10 @@ versions follow SemVer once the first one is tagged (none yet).
 ## [Unreleased]
 
 ### Added
+- `SNESRECOMP_DSP_LOG=1` (a line a frame with the sound chip's eight voices as
+  sample:pitch), `SNESRECOMP_APU_LOG=1` (every byte written to the sound chip)
+  and `SNESRECOMP_ARAM_DUMP=<file>` (its memory at exit). Two runs compared
+  this way say whether the music itself came out the same.
 - The mouse's own speed setting now steps on when the console pulses the latch
   ($4016 1 then 0), which is how a game changes it. Controller > "SNES mouse"
   (or `SNESRECOMP_SNES_MOUSE=1`) holds the host pointer in the window, hides

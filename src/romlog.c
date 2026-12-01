@@ -22,6 +22,7 @@
 #include "cpu.h"
 #include "dma.h"
 #include "ppu.h"
+#include "dsp.h"
 
 extern Snes *snesrecomp_get_snes(void);
 
@@ -104,7 +105,23 @@ static void mark_vuse(uint16_t base, uint32_t words, uint8_t bit) {
     for (uint32_t i = 0; i < words; i++) s_vuse[(base + i) & 0x7FFF] |= bit;
 }
 
+/* SNESRECOMP_DSP_LOG=1: one line a frame with the sound chip's eight voices
+ * as <sample>:<pitch>, 0:0 for a silent one. Two runs can be compared note
+ * for note, which says whether the music itself came out the same. */
+static void dsp_log(void) {
+    static int on = -1;
+    static unsigned long frame;
+    if (on < 0) on = getenv("SNESRECOMP_DSP_LOG") != NULL;
+    Snes *sn = snesrecomp_get_snes();
+    if (!on || !sn || !sn->apu || !sn->apu->dsp) return;
+    fprintf(stderr, "DSP %lu", ++frame);
+    for (int v = 0; v < 8; v++)
+        fprintf(stderr, " %u:%u", sn->apu->dsp->channel[v].srcn, sn->apu->dsp->channel[v].pitch);
+    fprintf(stderr, "\n");
+}
+
 void romlog_note_frame(void) {
+    dsp_log();
     Snes *sn = snesrecomp_get_snes();
     if (!s_kind || !sn || !sn->ppu) return;
     Ppu *p = sn->ppu;
@@ -170,6 +187,12 @@ static void note_dma_start(uint16_t reg, uint8_t val) {
 
 void romlog_note_write(uint32_t adr, uint8_t val) {
     uint16_t a = (uint16_t)adr;
+    {   /* SNESRECOMP_APU_LOG=1: every byte the game writes to the sound chip. */
+        static int on = -1;
+        if (on < 0) on = getenv("SNESRECOMP_APU_LOG") != NULL;
+        if (on && (a & 0xFFFC) == 0x2140 && ((adr >> 16) & 0x40) == 0)
+            fprintf(stderr, "APU %04X %02X\n", a, val);
+    }
     uint8_t bank = (uint8_t)(adr >> 16);
     if ((a == 0x420B || a == 0x420C) && (bank < 0x40 || (bank >= 0x80 && bank < 0xC0)))
         note_dma_start(a, val);
@@ -208,6 +231,14 @@ static void pack_report(void) {
 }
 
 static void romlog_dump(void) {
+    {   /* SNESRECOMP_ARAM_DUMP=<file>: the sound chip's own memory at exit. */
+        const char *p = getenv("SNESRECOMP_ARAM_DUMP");
+        Snes *sn = snesrecomp_get_snes();
+        if (p && *p && sn && sn->apu) {
+            FILE *f = fopen(p, "wb");
+            if (f) { fwrite(sn->apu->ram, 1, 0x10000, f); fclose(f); }
+        }
+    }
     pack_report();
     if (!s_log) return;
     FILE *f = fopen(s_path, "wb");
