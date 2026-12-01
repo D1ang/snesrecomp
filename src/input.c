@@ -276,14 +276,38 @@ static void scale_by_speed(SnesMouseState *ms) {
     rx -= ms->dx; ry -= ms->dy;
 }
 
+/* Without a real SNES mouse the host pointer is the cursor: each frame the
+ * game's own cursor is nudged towards it. The game moves that cursor itself
+ * now and then -- the special stamp's save and load screens put it in the
+ * slot bar and close again the moment it leaves -- and nudging would pull it
+ * straight back, so a jump this side did not ask for takes the host pointer
+ * with it instead. A mouse script is left alone: a test run has no pointer to
+ * warp, and its tours step through such a screen with a "jump" action. */
+#define CURSOR_WARP_MIN 16      /* SNES pixels: well past the game's clamping */
+
 static void steer_cursor(SnesMouseState *ms) {
     static bool s_settling = false;
+    static bool s_have_want = false;
+    static int s_want_x, s_want_y;
     Snes *snes = snesrecomp_get_snes();
     int px, py;
     if (s_cursor_x_addr < 0 || !snes || !platform_mouse_to_snes(&px, &py)) return;
+    int gx = (int16_t)(snes->ram[s_cursor_x_addr] | snes->ram[s_cursor_x_addr + 1] << 8);
+    int gy = (int16_t)(snes->ram[s_cursor_y_addr] | snes->ram[s_cursor_y_addr + 1] << 8);
+
+    if (s_have_want && !recomp_input_mouse_script_active() &&
+        (abs(gx - s_want_x) >= CURSOR_WARP_MIN || abs(gy - s_want_y) >= CURSOR_WARP_MIN)) {
+        platform_warp_mouse_from_snes(gx, gy);
+        s_want_x = gx; s_want_y = gy;
+        s_settling = false;
+        ms->dx = ms->dy = 0;
+        return;
+    }
     if (s_settling) { s_settling = false; ms->dx = ms->dy = 0; return; }
-    ms->dx = px - (int16_t)(snes->ram[s_cursor_x_addr] | snes->ram[s_cursor_x_addr + 1] << 8);
-    ms->dy = py - (int16_t)(snes->ram[s_cursor_y_addr] | snes->ram[s_cursor_y_addr + 1] << 8);
+    ms->dx = px - gx;
+    ms->dy = py - gy;
+    s_want_x = px; s_want_y = py;       /* where the game's cursor should land */
+    s_have_want = true;
     s_settling = ms->dx || ms->dy;
 }
 

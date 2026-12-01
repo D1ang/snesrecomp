@@ -59,6 +59,7 @@ void platform_request_screenshot(void);
  * cursor position is known can steer toward the host pointer each frame instead.
  */
 bool platform_mouse_to_snes(int *x, int *y);
+void platform_warp_mouse_from_snes(int x, int y);
 /* Hold the host pointer in the window and hide it, for a real SNES mouse. */
 void platform_set_mouse_relative(bool on);
 

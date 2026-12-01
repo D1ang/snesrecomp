@@ -518,6 +518,27 @@ void platform_set_mouse_relative(bool on) {
     if (SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE) == 0) now = on;
 }
 
+/* Put the host pointer on a SNES pixel: the inverse of the mapping below.
+ * Used when the game moves its own cursor, so the two stay together instead
+ * of the steering dragging the game's cursor back. */
+void platform_warp_mouse_from_snes(int x, int y) {
+    if (!s_renderer || !s_window) return;
+    int win_w = 0, win_h = 0, out_w = 0, out_h = 0;
+    SDL_GetWindowSize(s_window, &win_w, &win_h);
+    SDL_GetRendererOutputSize(s_renderer, &out_w, &out_h);
+    if (win_w <= 0 || win_h <= 0 || out_w <= 0 || out_h <= 0) return;
+    int menu_h = menu_overlay_get_menubar_height();
+    int dst_h = out_h - menu_h;
+    int rx, ry, rw, rh;
+    snesrecomp_active_video_rect(&rx, &ry, &rw, &rh);
+    int snes_w = rw / 2, snes_h = rh / 2;
+    if (dst_h <= 0 || snes_w <= 0 || snes_h <= 0) return;
+    /* The centre of the pixel, so the round trip through the mapping holds. */
+    int mx = (2 * x + 1) * out_w / (2 * snes_w);
+    int my = menu_h + (2 * y + 1) * dst_h / (2 * snes_h);
+    SDL_WarpMouseInWindow(s_window, mx * win_w / out_w, my * win_h / out_h);
+}
+
 bool platform_mouse_to_snes(int *x, int *y) {
     /* A scripted mouse IS the pointer; the real cursor is irrelevant here (and
      * would make headless runs depend on where the user happened to leave it). */
