@@ -23,6 +23,7 @@ int   menu_overlay_get_filter(void) { return 1; }
 int   menu_overlay_get_scanlines(void) { return 0; }
 int   menu_overlay_get_show_fps(void) { return 0; }
 float menu_overlay_get_volume(void) { return 1.0f; }
+int   menu_overlay_get_mouse_relative(void) { return 0; }
 
 /* Default keyboard bindings (P1 snes9x-style; P2 right-hand cluster). */
 int menu_overlay_key_for_button(int player, int idx) {

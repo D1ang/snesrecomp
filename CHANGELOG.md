@@ -6,6 +6,11 @@ versions follow SemVer once the first one is tagged (none yet).
 ## [Unreleased]
 
 ### Added
+- The mouse's own speed setting now steps on when the console pulses the latch
+  ($4016 1 then 0), which is how a game changes it. Controller > "SNES mouse"
+  (or `SNESRECOMP_SNES_MOUSE=1`) holds the host pointer in the window, hides
+  it, and passes movement on scaled by that speed; off, the game's cursor is
+  put where the host pointer is, as before.
 - `recomp_set_frames_native()`: tells the runtime that the recompiled code
   drives the frames itself. A body may then wait for a frame anywhere and call
   any C body, and `recomp_set_redirect()` says once that it has nowhere to hand
@@ -29,6 +34,10 @@ versions follow SemVer once the first one is tagged (none yet).
 - LakeSnes bumped to include LakeSnes#1 (#4).
 
 ### Fixed
+- The sound chip was given a whole frame of time on top of what the waiting
+  loops had already run it, so with the recompiled frame driver it gained about
+  9% a frame: music played too fast and too high, and the sound output
+  overran. It is now given only what is owed.
 - Sound fell further and further behind (up to 4 seconds). Frames are now
   paced against fixed deadlines at the cartridge's own rate (PAL 50 Hz instead
   of about 60), the samples the DSP really produced are queued, and the output

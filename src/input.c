@@ -250,6 +250,32 @@ static void mouse_script_parse(void) {
  * whatever the lag, and stays deterministic, which the conformance harness
  * needs. Pointer off the game area: fall back to raw deltas.
  */
+/* Two ways to drive the game's pointer:
+ *   false (default): the game's cursor is put where the host pointer is, so
+ *          the two never drift apart. The game's own speed setting then has
+ *          nothing to change.
+ *   true:  a real SNES mouse. The host's movement is passed on as the mouse's
+ *          own, scaled by the speed the game asked for, and the host pointer
+ *          is held in the window (platform_sdl.c hides it). */
+static bool s_mouse_relative = false;
+
+void recomp_input_set_mouse_relative(bool on) { s_mouse_relative = on; }
+bool recomp_input_mouse_relative(void) { return s_mouse_relative; }
+
+/* The mouse reports movement in its own counts: a third of the host's pixels
+ * at the slowest setting, two thirds at the middle one, one for one at the
+ * fastest. The remainder is kept so slow movement is not lost. */
+static void scale_by_speed(SnesMouseState *ms) {
+    static const double k[3] = { 1.0 / 3, 2.0 / 3, 1.0 };
+    static double rx, ry;
+    Snes *snes = snesrecomp_get_snes();
+    unsigned speed = snes && snes->input1 ? snes->input1->mouseSpeed : 2;
+    double f = k[speed % 3];
+    rx += ms->dx * f; ry += ms->dy * f;
+    ms->dx = (int)rx; ms->dy = (int)ry;
+    rx -= ms->dx; ry -= ms->dy;
+}
+
 static void steer_cursor(SnesMouseState *ms) {
     static bool s_settling = false;
     Snes *snes = snesrecomp_get_snes();
@@ -373,6 +399,12 @@ static void mouse_script_apply(SnesMouseState *ms) {
 void recomp_input_update(void) {
     Snes *snes = snesrecomp_get_snes();
     if (!snes) return;
+    {   /* Controller > "SNES mouse", or SNESRECOMP_SNES_MOUSE=1 without a menu. */
+        static int env = -1;
+        if (env < 0) { const char *e = getenv("SNESRECOMP_SNES_MOUSE"); env = e && *e != '0'; }
+        s_mouse_relative = env || menu_overlay_get_mouse_relative() != 0;
+    }
+    platform_set_mouse_relative(s_mouse_relative && !recomp_input_mouse_script_active());
 
     const uint8_t *keys = SDL_GetKeyboardState(NULL);
     uint32_t mouse_buttons = SDL_GetMouseState(NULL, NULL);
@@ -394,7 +426,9 @@ void recomp_input_update(void) {
         /* A scripted step for this frame overrides the live SDL mouse, so a
          * headless run is reproducible and doesn't fight the real cursor. */
         mouse_script_apply(ms);
-        steer_cursor(ms);
+        /* A script steers the cursor to a spot, so it always drives it. */
+        if (!s_mouse_relative || recomp_input_mouse_script_active()) steer_cursor(ms);
+        else scale_by_speed(ms);
 
         /* Build serial data and latch it (used by the recomp path's own
          * $4016/$4017 reads). */

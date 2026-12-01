@@ -13,6 +13,7 @@
 #include "cart.h"
 #include "apu.h"
 #include "gsu.h"
+#include "input.h"
 
 #include <string.h>
 #include <stdbool.h>
@@ -69,6 +70,23 @@ uint8_t bus_read8(uint8_t bank, uint16_t addr) {
 }
 
 void bus_write8(uint8_t bank, uint16_t addr, uint8_t val) {
+    /* The mouse's own speed setting steps on when the console pulses the latch
+     * without reading a packet (write 1 then 0 to $4016). That is how a game
+     * changes it: Mario Paint's $01:DAF9 strobes until the mouse reports the
+     * speed its settings screen asks for. A normal read never writes $4016. */
+    if (addr == 0x4016 && (bank & 0x40) == 0) {
+        static uint8_t prev_strobe;
+        Snes *sn = snesrecomp_get_snes();
+        if (!(val & 1) && (prev_strobe & 1) && sn) {
+            Input *in[2] = { sn->input1, sn->input2 };
+            for (int i = 0; i < 2; i++)
+                if (in[i] && in[i]->type == inputDeviceMouse) {
+                    in[i]->mouseSpeed = (uint8_t)((in[i]->mouseSpeed + 1) % 3);
+                    if (getenv("SNESRECOMP_MOUSE_DEBUG")) fprintf(stderr, "[SPEED] port %d -> %u\n", i + 1, in[i]->mouseSpeed);
+                }
+        }
+        prev_strobe = val;
+    }
     Snes *snes = snesrecomp_get_snes();
     if (!snes) return;
     uint32_t flat = ((uint32_t)bank << 16) | addr;

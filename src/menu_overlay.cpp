@@ -38,6 +38,7 @@ struct MenuState {
     /* Graphics */
     int  scale     = 3;
     int  vsync     = 1;
+    bool mouse_relative = false;
     int  filter    = 1;   /* 0=nearest, 1=linear */
     int  scanlines = 0;
     int  show_fps  = 0;
@@ -126,7 +127,7 @@ static void set_default_binds(MenuState &m) { set_default_keys(m); set_default_p
 
 static void reset_defaults(MenuState &m) {
     m.scale = 3; m.vsync = 1; m.filter = 1; m.scanlines = 0; m.show_fps = 0;
-    m.volume = 1.0f; m.mute = false;
+    m.volume = 1.0f; m.mute = false; m.mouse_relative = false;
     set_default_binds(m);
 }
 
@@ -142,6 +143,7 @@ static void config_save(void) {
     fprintf(f, "scanlines=%d\n", g.scanlines);
     fprintf(f, "show_fps=%d\n",  g.show_fps);
     fprintf(f, "volume=%d\n",    (int)(g.volume * 100.0f + 0.5f));
+    fprintf(f, "snes_mouse=%d\n", g.mouse_relative ? 1 : 0);
     fprintf(f, "mute=%d\n",      g.mute ? 1 : 0);
     for (int p = 0; p < 2; p++)
         for (int i = 0; i < SMK_BTN_COUNT; i++) {
@@ -168,6 +170,7 @@ static void config_load(void) {
         if      (!strcmp(keybuf, "scale"))     g.scale = val;
         else if (!strcmp(keybuf, "vsync"))     g.vsync = val ? 1 : 0;
         else if (!strcmp(keybuf, "filter"))    g.filter = val;
+        else if (!strcmp(keybuf, "snes_mouse")) g.mouse_relative = val != 0;
         else if (!strcmp(keybuf, "scanlines")) g.scanlines = val ? 1 : 0;
         else if (!strcmp(keybuf, "show_fps"))  g.show_fps = val ? 1 : 0;
         else if (!strcmp(keybuf, "volume"))    g.volume = val / 100.0f;
@@ -420,6 +423,12 @@ extern "C" void menu_overlay_render(struct SDL_Renderer *renderer) {
         }
         if (ImGui::BeginMenu("Controller")) {
             ImGui::MenuItem("Configure (P1 / P2)...", NULL, &g.show_controller);
+            ImGui::Separator();
+            ImGui::MenuItem("SNES mouse (speed setting works)", NULL, &g.mouse_relative);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("On: the pointer stays in the window and the game's own\n"
+                                  "mouse speed setting drives it.\n"
+                                  "Off: the pointer follows your desktop mouse exactly.");
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Multiplayer")) {
@@ -480,6 +489,7 @@ extern "C" int   menu_overlay_get_filter(void)     { return g.filter; }
 extern "C" int   menu_overlay_get_scanlines(void)  { return g.scanlines; }
 extern "C" int   menu_overlay_get_show_fps(void)   { return g.show_fps; }
 extern "C" float menu_overlay_get_volume(void)     { return g.mute ? 0.0f : g.volume; }
+extern "C" int menu_overlay_get_mouse_relative(void) { return g.mouse_relative ? 1 : 0; }
 
 extern "C" int menu_overlay_key_for_button(int player, int idx) {
     if (player < 1 || player > 2 || idx < 0 || idx >= SMK_BTN_COUNT) return -1;

@@ -63,7 +63,11 @@ int   menu_overlay_get_vsync(void);
 int   menu_overlay_get_filter(void);      /* 0=nearest, 1=linear */
 int   menu_overlay_get_scanlines(void);
 int   menu_overlay_get_show_fps(void);
-float menu_overlay_get_volume(void);      /* 0.0..1.0 (already 0 when muted) */
+float menu_overlay_get_volume(void);
+/* Controller > "SNES mouse (speed setting works)": the host pointer is held in
+ * the window and the game's own speed setting drives the cursor. Off: the
+ * cursor simply follows the host pointer. */
+int   menu_overlay_get_mouse_relative(void);      /* 0.0..1.0 (already 0 when muted) */
 
 /* ---- Per-player input bindings (player = 1 or 2) ---- */
 /* Keyboard SDL_Scancode bound to a SNES button (SNES_BTN_IDX_*), or -1. */

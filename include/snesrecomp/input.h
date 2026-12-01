@@ -126,6 +126,13 @@ bool recomp_input_mouse_script_pointer(int *x, int *y);
  * "@x:@y"), so the cursor stays locked to the pointer instead of drifting.
  * Works for recompiled and real-frame code alike. Opt-in per game. */
 void recomp_input_set_mouse_cursor_addr(int x_addr, int y_addr);
+/* How the host's mouse drives the game's pointer. false (default): the game's
+ * cursor is placed where the host pointer is, so they never drift apart and
+ * the game's own speed setting cannot change anything. true: a real SNES
+ * mouse, movement scaled by the speed the game asked for; the platform then
+ * holds the host pointer in the window and hides it. */
+void recomp_input_set_mouse_relative(bool on);
+bool recomp_input_mouse_relative(void);
 
 /* Update keyboard/gamepad/mouse state and feed into LakeSnes input system */
 void recomp_input_update(void);

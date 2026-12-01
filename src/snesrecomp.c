@@ -412,9 +412,20 @@ void snesrecomp_end_frame(void) {
     /* Copy rendered pixels from PPU internal buffer to output buffer */
     snes_setPixels(s_snes, s_pixel_buf);
 
-    /* Catch up APU audio and extract samples */
-    int apu_cycles = s_snes->palTiming ? 641 : 534;
-    apu_runCycles(s_snes->apu, apu_cycles * 32);
+    /* Give the sound chip exactly one frame of time. Code that waits for the
+     * sound chip runs it a little already (bus_run_cycles), so run only what
+     * is still owed, or the chip would gain time every frame: it would play
+     * too fast and too high, and the sound output would overrun. */
+    {
+        static uint32_t prev;          /* apu->cycles at the end of the last frame */
+        static long owed;
+        long want = (s_snes->palTiming ? 641 : 534) * 32;
+        owed += want - (long)(uint32_t)(s_snes->apu->cycles - prev);
+        if (owed > 4 * want) owed = 4 * want;      /* after a pause, do not race */
+        if (owed < -2 * want) owed = -2 * want;
+        if (owed > 0) owed -= apu_runCycles(s_snes->apu, (int)owed);
+        prev = s_snes->apu->cycles;
+    }
 
     /* Present video */
     snesrecomp_capture_tick();

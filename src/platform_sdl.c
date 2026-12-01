@@ -509,6 +509,15 @@ void platform_request_screenshot(void) {
     s_screenshot_requested = true;
 }
 
+/* A real SNES mouse needs the host pointer held in the window, and hidden:
+ * the game draws its own. Only with a window, and never while a mouse script
+ * is driving (a test run has no one at the mouse). */
+void platform_set_mouse_relative(bool on) {
+    static bool now = false;
+    if (!s_window || on == now) return;
+    if (SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE) == 0) now = on;
+}
+
 bool platform_mouse_to_snes(int *x, int *y) {
     /* A scripted mouse IS the pointer; the real cursor is irrelevant here (and
      * would make headless runs depend on where the user happened to leave it). */
