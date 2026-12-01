@@ -134,6 +134,11 @@ void recomp_timed_add_framed_intercept(uint32_t snes_addr, bool is_long);
  * also run as a plain intercept checks this before a frame-driver call and
  * otherwise hands over to the ROM (recomp_set_redirect). */
 bool recomp_frame_wait_possible(void);
+/* The fully translated path (main.c: MP_NATIVE): the C code drives the frames,
+ * nothing else runs the ROM, so a body can always wait for a frame, every C
+ * body may be called, and recomp_set_redirect has nowhere to hand work to. */
+void recomp_set_frames_native(bool on);
+bool recomp_frames_native(void);
 
 /*
  * For native code at a loop the ROM leaves only once an interrupt has run

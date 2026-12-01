@@ -433,7 +433,26 @@ bool recomp_timed_spin(int master_cycles) {
  * (not RTS/RTL) calls recomp_set_redirect(target) instead of returning; the
  * hook then sets PB:PC to the target (no stack pop), matching the jump. */
 static uint32_t s_redirect = 0xFFFFFFFFu;   /* sentinel = no redirect */
-void recomp_set_redirect(uint32_t snes_addr) { s_redirect = snes_addr; }
+/* MP_NATIVE: the C code drives the frames itself and there is no timed CPU
+ * underneath, so a body may wait for frames anywhere, every C body may run,
+ * and no work can be handed back to the ROM. */
+static bool s_frames_native = false;
+void recomp_set_frames_native(bool on) { s_frames_native = on; }
+bool recomp_frames_native(void) { return s_frames_native; }
+
+void recomp_set_redirect(uint32_t snes_addr) {
+    if (s_frames_native) {
+        static uint32_t seen[16];
+        static int n;
+        int i = 0;
+        while (i < n && seen[i] != snes_addr) i++;
+        if (i == n && n < (int)(sizeof seen / sizeof *seen)) {
+            seen[n++] = snes_addr;
+            fprintf(stderr, "recomp: nothing to hand $%06X to, C drives the frames\n", snes_addr);
+        }
+    }
+    s_redirect = snes_addr;
+}
 
 /* --- Call-target profiler (Phase-3 target finding) -----------------------
  * When enabled, tallies the target of every direct JSR/JSL the timed CPU
@@ -1392,13 +1411,15 @@ static bool rom_wait(uint32_t spin_pc, uint32_t sync_pc) {
 /* Can the native body that runs now wait for a frame (a validation
  * coroutine or a framed intercept)? Otherwise a frame-driver call would
  * present the frame from C; such a body should hand over to the ROM. */
-bool recomp_frame_wait_possible(void) { return s_co_cur != NULL || s_ico_cur != NULL; }
+bool recomp_frame_wait_possible(void) {
+    return s_co_cur != NULL || s_ico_cur != NULL || s_frames_native;
+}
 
 /* May a native body call the C version of snes_addr? Under lockstep
  * validation yes (that is how callers check their callees' paths); in the
  * timed loop only if it is an intercept, i.e. verified on its own. */
 bool recomp_timed_trusted(uint32_t snes_addr) {
-    if (s_val_n || s_intercept_count == 0) return true;   /* validating, or no timed loop */
+    if (s_val_n || s_intercept_count == 0 || s_frames_native) return true;
     for (int i = 0; i < s_intercept_count; i++)
         if (s_intercepts[i].addr == snes_addr) return true;
     return false;

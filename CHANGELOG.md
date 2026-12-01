@@ -6,6 +6,10 @@ versions follow SemVer once the first one is tagged (none yet).
 ## [Unreleased]
 
 ### Added
+- `recomp_set_frames_native()`: tells the runtime that the recompiled code
+  drives the frames itself. A body may then wait for a frame anywhere and call
+  any C body, and `recomp_set_redirect()` says once that it has nowhere to hand
+  the work to instead of failing silently.
 - `SNESRECOMP_EXECLOG=<file>`: at exit, how often each ROM instruction still ran
   (timed CPU and interpreter), what native code handed to the interpreter and
   which C bodies ran that are not intercepts themselves.
