@@ -178,8 +178,44 @@ static void sync_from_lake(Cpu *c) {
 
 static unsigned long s_interp_calls = 0;   /* lets validation see a fallback */
 
+/* --- Execution log (SNESRECOMP_EXECLOG=<file>) -----------------------------
+ * What still runs as ROM code, and which C bodies run without having been
+ * checked. Written at exit, one "<kind> <address> <count>" line each:
+ *   T  instruction executed by the timed CPU
+ *   I  instruction executed by the untimed interpreter
+ *   E  routine handed to the interpreter by native code
+ *   C  C body called by native code that is not itself an intercept */
+enum { X_TIMED, X_INTERP, X_ENTRY, X_UNCHECKED, X_KINDS };
+#define X_SIZE 0x800000u            /* banks $00-$7F ($80-$FF mirrored) */
+static uint32_t *s_exec[X_KINDS];
+static const char *s_exec_path;
+static int s_interp_depth;
+
+static void exec_note(int kind, uint32_t addr) {
+    if (s_exec_path) s_exec[kind][addr & (X_SIZE - 1)]++;
+}
+
+static void exec_dump(void) {
+    FILE *f = fopen(s_exec_path, "w");
+    if (!f) return;
+    for (int k = 0; k < X_KINDS; k++)
+        for (uint32_t a = 0; a < X_SIZE; a++)
+            if (s_exec[k][a]) fprintf(f, "%c %06X %u\n", "TIEC"[k], a, s_exec[k][a]);
+    fclose(f);
+}
+
+static void exec_init(void) {
+    const char *p = getenv("SNESRECOMP_EXECLOG");
+    if (s_exec_path || !p || !*p) return;
+    for (int k = 0; k < X_KINDS; k++)
+        if (!(s_exec[k] = calloc(X_SIZE, sizeof(uint32_t)))) return;
+    s_exec_path = p;
+    atexit(exec_dump);
+}
+
 void recomp_interp_call(uint32_t snes_addr, bool is_long) {
     s_interp_calls++;
+    exec_note(X_ENTRY, snes_addr);
     /* SNESRECOMP_VALIDATE_WHY: which callee has no C version. */
     if (getenv("SNESRECOMP_VALIDATE_WHY"))
         fprintf(stderr, "WHY interpreter call $%06X\n", snes_addr);
@@ -283,7 +319,9 @@ void recomp_interp_call(uint32_t snes_addr, bool is_long) {
             fprintf(stderr, "TRACE_EXEC $%06lX hit: sp=%04X ret=%04X (caller~%04X) entry-routine=$%06X\n",
                     (long)trace_exec, sp, ret, (uint16_t)(ret - 2), snes_addr);
         }
+        s_interp_depth++;
         cpu_runOpcode(c);
+        s_interp_depth--;
         /* Once the interrupt handler's RTI has unwound the stack back to (or
          * above) the pre-interrupt level, restore the DMA channel registers the
          * interrupted routine had programmed. */
@@ -1490,5 +1528,24 @@ static void intercept_finish(Cpu *c, const TimedIntercept *e) {
     s_intercept_hits++;
 }
 
-void recomp_timed_recomp_enable(void)  { g_cpuRecompHook = timed_recomp_hook; }
+/* The timed hook plus the execution log: an instruction the hook lets pass
+ * runs from the ROM. */
+static bool logging_hook(Cpu *c) {
+    uint32_t pc = ((uint32_t)c->k << 16) | (uint16_t)c->pc;
+    bool taken = timed_recomp_hook(c);
+    if (!taken) exec_note(s_interp_depth ? X_INTERP : X_TIMED, pc);
+    return taken;
+}
+
+void recomp_exec_note_c(uint32_t snes_addr) {
+    if (!s_exec_path) return;
+    for (int i = 0; i < s_intercept_count; i++)
+        if (s_intercepts[i].addr == snes_addr) return;
+    exec_note(X_UNCHECKED, snes_addr);
+}
+
+void recomp_timed_recomp_enable(void) {
+    exec_init();
+    g_cpuRecompHook = s_exec_path ? logging_hook : timed_recomp_hook;
+}
 void recomp_timed_recomp_disable(void) { g_cpuRecompHook = NULL; }

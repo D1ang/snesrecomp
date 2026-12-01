@@ -6,6 +6,9 @@ versions follow SemVer once the first one is tagged (none yet).
 ## [Unreleased]
 
 ### Added
+- `SNESRECOMP_EXECLOG=<file>`: at exit, how often each ROM instruction still ran
+  (timed CPU and interpreter), what native code handed to the interpreter and
+  which C bodies ran that are not intercepts themselves.
 - `--headless` and `--record out.mp4` via `snesrecomp_parse_args()`: no window,
   renderer, audio device or pacing; `--record` pipes every frame to ffmpeg (#1).
 - `recomp_input_set_mouse_cursor_addr()`: steers a game's own cursor onto the

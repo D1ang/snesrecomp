@@ -89,6 +89,8 @@ static bool func_table_dispatch(uint32_t snes_addr, bool is_long) {
     if (!recomp_interp_force() && (maxd == 0 || s_call_depth < maxd)) {
         snes_func_t fn = func_table_lookup(snes_addr);
         if (fn) {
+            extern void recomp_exec_note_c(uint32_t snes_addr);
+            recomp_exec_note_c(snes_addr);
             s_call_depth++;
             fn();
             s_call_depth--;
