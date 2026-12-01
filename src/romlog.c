@@ -120,8 +120,37 @@ static void dsp_log(void) {
     fprintf(stderr, "\n");
 }
 
+/* SNESRECOMP_WRAM_LOG=<hex addr>[,<hex addr>...]: those WRAM words, one line
+ * a frame. Two runs can then be compared word for word, which is how a flag
+ * that the game computes from the input is checked against the genuine ROM. */
+static void wram_log(void) {
+    static int n = -1;
+    static uint16_t addr[8];
+    if (n < 0) {
+        n = 0;
+        const char *p = getenv("SNESRECOMP_WRAM_LOG");
+        while (p && *p && n < 8) {
+            unsigned a; int k = 0;
+            if (sscanf(p, "%x%n", &a, &k) != 1 || k == 0) break;
+            addr[n++] = (uint16_t)a;
+            p += k;
+            while (*p == ',' || *p == ' ') p++;
+        }
+    }
+    if (n == 0) return;
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn) return;
+    static unsigned long frame;
+    fprintf(stderr, "WRAM %lu", ++frame);
+    for (int i = 0; i < n; i++)
+        fprintf(stderr, " %04X=%04X", addr[i],
+                (unsigned)(sn->ram[addr[i]] | sn->ram[(addr[i] + 1) & 0x1FFFF] << 8));
+    fprintf(stderr, "\n");
+}
+
 void romlog_note_frame(void) {
     dsp_log();
+    wram_log();
     Snes *sn = snesrecomp_get_snes();
     if (!s_kind || !sn || !sn->ppu) return;
     Ppu *p = sn->ppu;
