@@ -7,6 +7,7 @@
 
 #include "snesrecomp/snesrecomp.h"
 #include "snesrecomp/mp_session.h"
+#include "snesrecomp/menu_overlay.h"
 #include "snes.h"
 #include "ppu.h"
 #include "cart.h"
@@ -37,6 +38,8 @@ static uint16_t s_audio_read; /* DSP sample position handed out so far */
 /* apu->cycles at the last frame of sound handed out, shared by the frame end
  * and the wait tick below so neither gives the chip time the other already did. */
 static uint32_t s_apu_frame_prev;
+static bool s_rom_pal;          /* what the cartridge header says */
+static bool s_audio_rate_dirty = true;
 
 static void snesrecomp_output_audio(void) {
     const Dsp *dsp = s_snes->apu->dsp;
@@ -255,11 +258,11 @@ bool snesrecomp_load_rom(const char *path) {
     }
 
 loaded:
+    s_rom_pal = s_snes->palTiming;
     /* Re-point pixel output (reset clears it) */
     snes_setPixels(s_snes, s_pixel_buf);
 
-    /* A PAL game runs at 50 frames per second, whatever the monitor does. */
-    platform_set_frame_rate(s_snes->palTiming ? 50.007 : 60.098);
+    snesrecomp_apply_frame_rate();
 
     printf("snesrecomp: ROM loaded successfully\n");
     { extern void romlog_init(uint32_t rom_size); romlog_init((uint32_t)size); }
@@ -274,8 +277,30 @@ loaded:
 bool g_recomp_validating = false;
 bool g_recomp_frame_touched = false;
 
+/* A European cartridge is a 50 Hz machine, and that is what it gets by
+ * default. On a 60 Hz monitor five frames out of six are held one refresh
+ * too long, which reads as a judder, so the machine can be run as a 60 Hz
+ * one instead: the game then goes at the pace of the American cartridge,
+ * a fifth quicker, and the sound chip keeps its own clock and its pitch.
+ * SNESRECOMP_RATE=50|60 decides it for a test run, the Video menu otherwise. */
+void snesrecomp_apply_frame_rate(void) {
+    if (!s_snes) return;
+    const char *env = getenv("SNESRECOMP_RATE");
+    bool pal = env ? atoi(env) < 60                 /* a test run says which */
+                   : (menu_overlay_get_rate60() ? false : s_rom_pal);
+    if (pal != s_snes->palTiming) {
+        s_snes->palTiming = pal;
+        s_audio_rate_dirty = true;
+    }
+    if (s_audio_rate_dirty) {
+        platform_set_frame_rate(pal ? 50.007 : 60.098);
+        s_audio_rate_dirty = false;
+    }
+}
+
 bool snesrecomp_begin_frame(void) {
     if (g_recomp_validating) { g_recomp_frame_touched = true; return true; }
+    snesrecomp_apply_frame_rate();
     /* Poll SDL events */
     if (!platform_poll_events()) {
         return false;

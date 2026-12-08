@@ -22,6 +22,7 @@ int   menu_overlay_get_vsync(void) { return 1; }
 int   menu_overlay_get_filter(void) { return 1; }
 int   menu_overlay_get_scanlines(void) { return 0; }
 int   menu_overlay_get_show_fps(void) { return 0; }
+int   menu_overlay_get_rate60(void)   { return 0; }
 float menu_overlay_get_volume(void) { return 1.0f; }
 int   menu_overlay_get_mouse_relative(void) { return 0; }
 

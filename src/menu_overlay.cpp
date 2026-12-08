@@ -42,6 +42,7 @@ struct MenuState {
     int  filter    = 1;   /* 0=nearest, 1=linear */
     int  scanlines = 0;
     int  show_fps  = 0;
+    int  rate60    = 1;   /* 0 = the cartridge's own rate, 1 = 60 Hz */
 
     /* Sound */
     float volume = 1.0f;
@@ -127,6 +128,7 @@ static void set_default_binds(MenuState &m) { set_default_keys(m); set_default_p
 
 static void reset_defaults(MenuState &m) {
     m.scale = 3; m.vsync = 1; m.filter = 1; m.scanlines = 0; m.show_fps = 0;
+    m.rate60 = 1;
     m.volume = 1.0f; m.mute = false; m.mouse_relative = false;
     set_default_binds(m);
 }
@@ -142,6 +144,7 @@ static void config_save(void) {
     fprintf(f, "filter=%d\n",    g.filter);
     fprintf(f, "scanlines=%d\n", g.scanlines);
     fprintf(f, "show_fps=%d\n",  g.show_fps);
+    fprintf(f, "rate60=%d\n",    g.rate60);
     fprintf(f, "volume=%d\n",    (int)(g.volume * 100.0f + 0.5f));
     fprintf(f, "snes_mouse=%d\n", g.mouse_relative ? 1 : 0);
     fprintf(f, "mute=%d\n",      g.mute ? 1 : 0);
@@ -173,6 +176,7 @@ static void config_load(void) {
         else if (!strcmp(keybuf, "snes_mouse")) g.mouse_relative = val != 0;
         else if (!strcmp(keybuf, "scanlines")) g.scanlines = val ? 1 : 0;
         else if (!strcmp(keybuf, "show_fps"))  g.show_fps = val ? 1 : 0;
+        else if (!strcmp(keybuf, "rate60"))    g.rate60   = val ? 1 : 0;
         else if (!strcmp(keybuf, "volume"))    g.volume = val / 100.0f;
         else if (!strcmp(keybuf, "mute"))      g.mute = val != 0;
         else if (keybuf[0] == 'p' && (keybuf[1] == '1' || keybuf[1] == '2') && keybuf[2] == '_') {
@@ -412,6 +416,14 @@ extern "C" void menu_overlay_render(struct SDL_Renderer *renderer) {
                 ImGui::EndMenu();
             }
             ImGui::MenuItem("Scanlines", NULL, (bool *)&g.scanlines);
+            if (ImGui::BeginMenu("Frame rate")) {
+                /* The cartridge is European, so its own rate is 50 Hz. At
+                 * 60 Hz the game runs a fifth quicker, as the American one
+                 * does, and the judder on a 60 Hz monitor goes away. */
+                if (ImGui::MenuItem("50 Hz (as the cartridge)", NULL, g.rate60 == 0)) g.rate60 = 0;
+                if (ImGui::MenuItem("60 Hz (smooth, a fifth quicker)", NULL, g.rate60 == 1)) g.rate60 = 1;
+                ImGui::EndMenu();
+            }
             ImGui::MenuItem("Show FPS",  NULL, (bool *)&g.show_fps);
             ImGui::EndMenu();
         }
@@ -488,6 +500,7 @@ extern "C" int   menu_overlay_get_vsync(void)      { return g.vsync; }
 extern "C" int   menu_overlay_get_filter(void)     { return g.filter; }
 extern "C" int   menu_overlay_get_scanlines(void)  { return g.scanlines; }
 extern "C" int   menu_overlay_get_show_fps(void)   { return g.show_fps; }
+extern "C" int   menu_overlay_get_rate60(void)     { return g.rate60; }
 extern "C" float menu_overlay_get_volume(void)     { return g.mute ? 0.0f : g.volume; }
 extern "C" int menu_overlay_get_mouse_relative(void) { return g.mouse_relative ? 1 : 0; }
 

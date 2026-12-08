@@ -73,6 +73,7 @@ bool snesrecomp_begin_frame(void);
  */
 void snesrecomp_end_frame(void);
 void snesrecomp_wait_tick(void);
+void snesrecomp_apply_frame_rate(void);
 
 /*
  * Real-frame path — run the genuine ROM via LakeSnes's full cycle-accurate
