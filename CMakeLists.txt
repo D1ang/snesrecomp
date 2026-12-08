@@ -36,16 +36,30 @@ else()
     set(SNESRECOMP_MENU_SRC src/menu_overlay_stub.c)
 endif()
 
+# --- the emulated 65816 ---
+# ON (default): LakeSnes's processor is built, which the timed loop and the
+# validation harness need -- they run the cartridge's own code beside ours.
+# OFF: the game runs only as translated C; src/cpu_absent.c takes its place
+# and a routine that was never translated stops the program instead of
+# quietly falling back to emulation.
+option(SNESRECOMP_EMULATED_CPU "Build the emulated 65816" ON)
+
 # --- LakeSnes hardware backend (static lib) ---
 # We compile all of LakeSnes's snes/ directory. The CPU and input modules
 # are included for completeness (DMA/etc. reference them), but in a recomp
 # project the CPU is replaced by native recompiled code.
 set(LAKESNES_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ext/LakeSnes/snes)
 
+if(SNESRECOMP_EMULATED_CPU)
+    set(LAKESNES_CPU_SRC ${LAKESNES_DIR}/cpu.c)
+else()
+    set(LAKESNES_CPU_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/cpu_absent.c)
+endif()
+
 add_library(lakesnes_hw STATIC
     ${LAKESNES_DIR}/apu.c
     ${LAKESNES_DIR}/cart.c
-    ${LAKESNES_DIR}/cpu.c
+    ${LAKESNES_CPU_SRC}
     ${LAKESNES_DIR}/dma.c
     ${LAKESNES_DIR}/dsp.c
     ${LAKESNES_DIR}/dsp1.c
@@ -80,6 +94,12 @@ add_library(snesrecomp STATIC
     src/stb_impl.c
     ${SNESRECOMP_MENU_SRC}
 )
+
+if(NOT SNESRECOMP_EMULATED_CPU)
+    # Travels to whatever links the library, so the launcher knows that the
+    # translated path is the only one it can take.
+    target_compile_definitions(snesrecomp PUBLIC SNESRECOMP_NO_EMULATED_CPU=1)
+endif()
 target_include_directories(snesrecomp
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE ${LAKESNES_DIR}
