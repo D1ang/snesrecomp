@@ -43,6 +43,7 @@ struct MenuState {
     int  scanlines = 0;
     int  show_fps  = 0;
     int  rate60    = 1;   /* 0 = the cartridge's own rate, 1 = 60 Hz */
+    int  engine_native = 1;  /* 1 = translated C only, 0 = with the emulated CPU */
 
     /* Sound */
     float volume = 1.0f;
@@ -128,7 +129,7 @@ static void set_default_binds(MenuState &m) { set_default_keys(m); set_default_p
 
 static void reset_defaults(MenuState &m) {
     m.scale = 3; m.vsync = 1; m.filter = 1; m.scanlines = 0; m.show_fps = 0;
-    m.rate60 = 1;
+    m.rate60 = 1; m.engine_native = 1;
     m.volume = 1.0f; m.mute = false; m.mouse_relative = false;
     set_default_binds(m);
 }
@@ -145,6 +146,7 @@ static void config_save(void) {
     fprintf(f, "scanlines=%d\n", g.scanlines);
     fprintf(f, "show_fps=%d\n",  g.show_fps);
     fprintf(f, "rate60=%d\n",    g.rate60);
+    fprintf(f, "engine_native=%d\n", g.engine_native);
     fprintf(f, "volume=%d\n",    (int)(g.volume * 100.0f + 0.5f));
     fprintf(f, "snes_mouse=%d\n", g.mouse_relative ? 1 : 0);
     fprintf(f, "mute=%d\n",      g.mute ? 1 : 0);
@@ -177,6 +179,7 @@ static void config_load(void) {
         else if (!strcmp(keybuf, "scanlines")) g.scanlines = val ? 1 : 0;
         else if (!strcmp(keybuf, "show_fps"))  g.show_fps = val ? 1 : 0;
         else if (!strcmp(keybuf, "rate60"))    g.rate60   = val ? 1 : 0;
+        else if (!strcmp(keybuf, "engine_native")) g.engine_native = val ? 1 : 0;
         else if (!strcmp(keybuf, "volume"))    g.volume = val / 100.0f;
         else if (!strcmp(keybuf, "mute"))      g.mute = val != 0;
         else if (keybuf[0] == 'p' && (keybuf[1] == '1' || keybuf[1] == '2') && keybuf[2] == '_') {
@@ -427,6 +430,16 @@ extern "C" void menu_overlay_render(struct SDL_Renderer *renderer) {
             ImGui::MenuItem("Show FPS",  NULL, (bool *)&g.show_fps);
             ImGui::EndMenu();
         }
+        if (ImGui::BeginMenu("Engine")) {
+            /* Which path runs the game. The translated one needs no emulated
+             * 65816 at all; the other keeps it underneath and is what the
+             * routines are validated against. The choice is made at startup. */
+            if (ImGui::MenuItem("Translated C only", NULL, g.engine_native == 1)) g.engine_native = 1;
+            if (ImGui::MenuItem("With emulated CPU", NULL, g.engine_native == 0)) g.engine_native = 0;
+            ImGui::Separator();
+            ImGui::TextDisabled("takes effect when you start again");
+            ImGui::EndMenu();
+        }
         if (ImGui::BeginMenu("Sound")) {
             ImGui::SetNextItemWidth(140);
             ImGui::SliderFloat("Volume", &g.volume, 0.0f, 1.0f, "%.2f");
@@ -501,6 +514,7 @@ extern "C" int   menu_overlay_get_filter(void)     { return g.filter; }
 extern "C" int   menu_overlay_get_scanlines(void)  { return g.scanlines; }
 extern "C" int   menu_overlay_get_show_fps(void)   { return g.show_fps; }
 extern "C" int   menu_overlay_get_rate60(void)     { return g.rate60; }
+extern "C" int   menu_overlay_get_engine_native(void) { return g.engine_native; }
 extern "C" float menu_overlay_get_volume(void)     { return g.mute ? 0.0f : g.volume; }
 extern "C" int menu_overlay_get_mouse_relative(void) { return g.mouse_relative ? 1 : 0; }
 

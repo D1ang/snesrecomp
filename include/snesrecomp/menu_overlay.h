@@ -64,6 +64,7 @@ int   menu_overlay_get_filter(void);      /* 0=nearest, 1=linear */
 int   menu_overlay_get_scanlines(void);
 int   menu_overlay_get_show_fps(void);
 int   menu_overlay_get_rate60(void);   /* -1 = the cartridge's own rate */
+int   menu_overlay_get_engine_native(void);  /* 1 = translated C only */
 float menu_overlay_get_volume(void);
 /* Controller > "SNES mouse (speed setting works)": the host pointer is held in
  * the window and the game's own speed setting drives the cursor. Off: the
