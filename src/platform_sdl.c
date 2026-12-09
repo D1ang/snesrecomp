@@ -228,8 +228,10 @@ bool platform_init(const char *window_title, int scale) {
     if (scale < 1) scale = 1;
     if (scale > 8) scale = 8;
 
+    /* The buffer is 478 lines but only 448 of them are picture; sizing the
+     * window for the whole buffer left the picture stretched to fill it. */
     int win_w = SNES_RENDER_WIDTH * scale / 2;
-    int win_h = SNES_RENDER_HEIGHT * scale / 2;
+    int win_h = 448 * scale / 2;
 
     if (s_headless) {
         if (SDL_Init(SDL_INIT_TIMER | SDL_INIT_EVENTS) != 0) {
@@ -350,7 +352,7 @@ static void frame_log(const uint8_t *fb, int rx, int ry, int w, int h,
         on = path && *path;
         if (on) {
             f = fopen(path, "w");
-            if (f) fprintf(f, "frame hash rect menubar ms\n");
+            if (f) fprintf(f, "frame hash source rect menubar ms\n");
         }
     }
     if (!on || !f || !fb) return;
@@ -362,8 +364,8 @@ static void frame_log(const uint8_t *fb, int rx, int ry, int w, int h,
     Uint64 now = SDL_GetPerformanceCounter();
     double ms = prev ? (double)(now - prev) * 1000.0 / (double)SDL_GetPerformanceFrequency() : 0.0;
     prev = now;
-    fprintf(f, "%lu %08X %d,%d,%dx%d %d %.2f\n", ++n, hash,
-            dst->x, dst->y, dst->w, dst->h, menu_h, ms);
+    fprintf(f, "%lu %08X %d,%d,%dx%d %d,%d,%dx%d %d %.2f\n", ++n, hash,
+            rx, ry, w, h, dst->x, dst->y, dst->w, dst->h, menu_h, ms);
     if ((n % 60) == 0) fflush(f);
 }
 
@@ -372,11 +374,26 @@ void platform_present_frame(const uint8_t *framebuffer) {
     if (!s_texture || !framebuffer) return;
 
     /* Apply live graphics-setting changes from the menu. */
+    /* Once, when the menu bar's height is known: make the window exactly as
+     * tall as the picture plus the bar, so the scale comes out even. */
+    static bool s_sized_to_picture = false;
+    if (!s_sized_to_picture && s_window) {
+        int ax, ay, aw, ah;
+        snesrecomp_active_video_rect(&ax, &ay, &aw, &ah);
+        s_sized_to_picture = true;
+        SDL_SetWindowSize(s_window, aw * s_cur_scale / 2,
+                          ah * s_cur_scale / 2 + menu_overlay_get_menubar_height());
+    }
     int want_scale = menu_overlay_get_scale();
     if (want_scale != s_cur_scale) {
+        /* Size the window for the picture that is actually shown (the 448
+         * active lines, not the 478-line buffer with its black bands) plus
+         * the menu bar, so the default window needs no stretching at all. */
+        int ax, ay, aw, ah;
+        snesrecomp_active_video_rect(&ax, &ay, &aw, &ah);
         s_cur_scale = want_scale;
-        SDL_SetWindowSize(s_window, SNES_RENDER_WIDTH * s_cur_scale / 2,
-                                    SNES_RENDER_HEIGHT * s_cur_scale / 2);
+        SDL_SetWindowSize(s_window, aw * s_cur_scale / 2,
+                          ah * s_cur_scale / 2 + menu_overlay_get_menubar_height());
     }
     int want_filter = menu_overlay_get_filter();
     if (want_filter != s_cur_filter) recreate_texture(want_filter);
@@ -393,7 +410,22 @@ void platform_present_frame(const uint8_t *framebuffer) {
     int menu_h = menu_overlay_get_menubar_height();
     int out_w = 0, out_h = 0;
     SDL_GetRendererOutputSize(s_renderer, &out_w, &out_h);
-    SDL_Rect dst = { 0, menu_h, out_w, out_h - menu_h };
+    /* Fit the picture into what is left under the menu bar without changing
+     * its shape. Filling the window stretched it unevenly -- 1.5x across and
+     * 1.558x down on a three-scale window -- so rows landed on the screen in
+     * a pattern that shifted as the picture moved, which reads as a shimmer
+     * over the whole screen. Equal scaling in both directions, centred, with
+     * black beside or above it where the window does not divide evenly. */
+    SDL_Rect dst;
+    {
+        int avail_h = out_h - menu_h;
+        if (avail_h < 1) avail_h = 1;
+        int w = out_w, h = (int)((double)out_w * rh / rw + 0.5);
+        if (h > avail_h) { h = avail_h; w = (int)((double)avail_h * rw / rh + 0.5); }
+        dst.w = w; dst.h = h;
+        dst.x = (out_w - w) / 2;
+        dst.y = menu_h + (avail_h - h) / 2;
+    }
 
     /* Clear to the menu-bar colour so the strip above the game (which the ImGui
      * menu bar doesn't fully paint) blends with the menu instead of showing
