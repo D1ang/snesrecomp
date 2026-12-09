@@ -334,6 +334,39 @@ bool platform_init(const char *window_title, int scale) {
     return true;
 }
 
+/* SNESRECOMP_FRAME_LOG=<file>: one line per frame that reaches the screen --
+ * a hash of the picture, where it was put, how tall the menu bar was, and how
+ * long since the frame before it. A flicker shows up in such a list without
+ * anyone having to describe it: a picture that alternates between two hashes,
+ * a rectangle that changes size, or frames that arrive unevenly. */
+static void frame_log(const uint8_t *fb, int rx, int ry, int w, int h,
+                      const SDL_Rect *dst, int menu_h) {
+    static int on = -1;
+    static FILE *f;
+    static Uint64 prev;
+    static unsigned long n;
+    if (on < 0) {
+        const char *path = getenv("SNESRECOMP_FRAME_LOG");
+        on = path && *path;
+        if (on) {
+            f = fopen(path, "w");
+            if (f) fprintf(f, "frame hash rect menubar ms\n");
+        }
+    }
+    if (!on || !f || !fb) return;
+    uint32_t hash = 2166136261u;                 /* FNV-1a over the picture */
+    for (int y = 0; y < h; y++) {
+        const uint8_t *row = fb + (size_t)(ry + y) * SNES_RENDER_WIDTH * 4 + (size_t)rx * 4;
+        for (int x = 0; x < w * 4; x++) { hash ^= row[x]; hash *= 16777619u; }
+    }
+    Uint64 now = SDL_GetPerformanceCounter();
+    double ms = prev ? (double)(now - prev) * 1000.0 / (double)SDL_GetPerformanceFrequency() : 0.0;
+    prev = now;
+    fprintf(f, "%lu %08X %d,%d,%dx%d %d %.2f\n", ++n, hash,
+            dst->x, dst->y, dst->w, dst->h, menu_h, ms);
+    if ((n % 60) == 0) fflush(f);
+}
+
 void platform_present_frame(const uint8_t *framebuffer) {
     if (s_headless && framebuffer) { headless_capture(framebuffer); return; }
     if (!s_texture || !framebuffer) return;
@@ -373,6 +406,7 @@ void platform_present_frame(const uint8_t *framebuffer) {
     menu_overlay_render(s_renderer);   /* ImGui menu on top (no-op when disabled) */
     draw_toast();                      /* screenshot toast above everything */
     SDL_SetRenderDrawColor(s_renderer, 0, 0, 0, 255);   /* restore */
+    frame_log(framebuffer, rx, ry, rw, rh, &dst, menu_h);
     SDL_RenderPresent(s_renderer);
 
     /* Take screenshot after present */
@@ -494,13 +528,44 @@ bool platform_poll_events(void) {
 
 /* Wait until the next frame is due. Deadlines are counted from each other, so
  * a late frame or an inexact sleep is made up instead of adding up. */
+/* The V-Sync menu item, applied to the renderer when it changes. Without
+ * this the setting was only read at startup and never acted on. */
+static void apply_vsync(void) {
+    static int now = -1;
+    int want = menu_overlay_get_vsync() ? 1 : 0;
+    if (!s_renderer || want == now) return;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    if (SDL_RenderSetVSync(s_renderer, want) == 0) now = want;
+#else
+    now = want;      /* set when the renderer was made; cannot change here */
+#endif
+}
+
+/* True when the display itself already paces the game: vsync is on and the
+ * screen refreshes at the rate the game runs at. Sleeping on top of that
+ * would make every frame wait twice -- first for the refresh, then for our
+ * own deadline -- and that lands a frame late now and then, which is what a
+ * judder looks like. With vsync off, or on a screen that refreshes at some
+ * other rate, our own deadline is what keeps the game at its proper speed. */
+static bool display_paces_us(void) {
+    if (!menu_overlay_get_vsync() || !s_window) return false;
+    SDL_DisplayMode mode;
+    int idx = SDL_GetWindowDisplayIndex(s_window);
+    if (idx < 0 || SDL_GetCurrentDisplayMode(idx, &mode) != 0 || mode.refresh_rate <= 0)
+        return false;
+    double diff = (double)mode.refresh_rate - s_frame_rate;
+    return diff < 1.5 && diff > -1.5;
+}
+
 void platform_frame_sync(void) {
     if (s_headless) return;   /* run as fast as the host allows */
+    apply_vsync();
     double freq = (double)SDL_GetPerformanceFrequency();
     double frame = freq / s_frame_rate;
     double now = (double)SDL_GetPerformanceCounter();
     s_next_frame += frame;
     if (now - s_next_frame > 4 * frame) s_next_frame = now; /* stalled */
+    if (display_paces_us()) { s_next_frame = now; return; }
     double remaining_ms = (s_next_frame - now) * 1000.0 / freq;
     if (remaining_ms >= 1.0) SDL_Delay((uint32_t)remaining_ms);
 }
