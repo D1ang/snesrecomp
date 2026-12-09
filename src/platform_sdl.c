@@ -336,6 +336,67 @@ bool platform_init(const char *window_title, int scale) {
     return true;
 }
 
+/* SNESRECOMP_GLITCH_DUMP=<prefix>: catch a single frame that flashes.
+ * A glitch that lasts one frame is too quick to photograph by hand, but it
+ * has a shape a program can see: the picture changes a lot, and the frame
+ * after it changes back to where it was. When that happens the three frames
+ * are written out, so the one in the middle can be compared with its
+ * neighbours. A handful of incidents is plenty; after that it stops. */
+static void glitch_watch(const uint8_t *fb, int rx, int ry, int w, int h) {
+    static int on = -1, saved, n;
+    static uint8_t *keep[3];
+    static size_t bytes;
+    if (on < 0) {
+        const char *pfx = getenv("SNESRECOMP_GLITCH_DUMP");
+        on = pfx && *pfx;
+    }
+    if (!on || !fb || saved >= 8) return;
+    size_t need = (size_t)w * h * 4;
+    if (need != bytes) {                       /* first frame, or a size change */
+        for (int i = 0; i < 3; i++) { free(keep[i]); keep[i] = malloc(need); }
+        bytes = need; n = 0;
+    }
+    if (!keep[0] || !keep[1] || !keep[2]) return;
+    uint8_t *cur = keep[n % 3];
+    for (int y = 0; y < h; y++)
+        memcpy(cur + (size_t)y * w * 4,
+               fb + (size_t)(ry + y) * SNES_RENDER_WIDTH * 4 + (size_t)rx * 4, (size_t)w * 4);
+    n++;
+    if (n < 3) return;
+    const uint8_t *a = keep[(n - 3) % 3], *b = keep[(n - 2) % 3], *c = keep[(n - 1) % 3];
+    long ab = 0, bc = 0, ac = 0;
+    for (size_t i = 0; i < bytes; i += 4) {
+        ab += memcmp(a + i, b + i, 4) != 0;
+        bc += memcmp(b + i, c + i, 4) != 0;
+        ac += memcmp(a + i, c + i, 4) != 0;
+    }
+    if (getenv("SNESRECOMP_GLITCH_DEBUG") && (n % 60) == 0)
+        fprintf(stderr, "glitchwatch: frame %d ab=%ld bc=%ld ac=%ld\n", n, ab, bc, ac);
+    static long T = -1;
+    if (T < 0) { const char *e = getenv("SNESRECOMP_GLITCH_T"); T = e ? atol(e) : 400; }
+    if (ab > T && bc > T && ac * 4 < ab) {     /* b flashed and then went back */
+        const char *pfx = getenv("SNESRECOMP_GLITCH_DUMP");
+        const uint8_t *trio[3] = { a, b, c };
+        const char *tag[3] = { "voor", "glitch", "na" };
+        uint8_t *rgba = malloc(bytes);
+        if (rgba) {
+            for (int k = 0; k < 3; k++) {
+                for (size_t i = 0; i < bytes; i += 4) {
+                    rgba[i + 0] = trio[k][i + 3]; rgba[i + 1] = trio[k][i + 2];
+                    rgba[i + 2] = trio[k][i + 1]; rgba[i + 3] = 255;
+                }
+                char name[256];
+                snprintf(name, sizeof name, "%s%02d_%s.png", pfx, saved, tag[k]);
+                stbi_write_png(name, w, h, 4, rgba, w * 4);
+            }
+            free(rgba);
+        }
+        fprintf(stderr, "glitch: frame %d flashed (%ld pixels, %ld back)\n", n, ab, ac);
+        saved++;
+        n = 0;                                  /* start over, do not re-report */
+    }
+}
+
 /* SNESRECOMP_FRAME_LOG=<file>: one line per frame that reaches the screen --
  * a hash of the picture, where it was put, how tall the menu bar was, and how
  * long since the frame before it. A flicker shows up in such a list without
@@ -370,7 +431,13 @@ static void frame_log(const uint8_t *fb, int rx, int ry, int w, int h,
 }
 
 void platform_present_frame(const uint8_t *framebuffer) {
-    if (s_headless && framebuffer) { headless_capture(framebuffer); return; }
+    if (s_headless && framebuffer) {
+        int hx, hy, hw, hh;
+        snesrecomp_active_video_rect(&hx, &hy, &hw, &hh);
+        glitch_watch(framebuffer, hx, hy, hw, hh);   /* works in a test run too */
+        headless_capture(framebuffer);
+        return;
+    }
     if (!s_texture || !framebuffer) return;
 
     /* Apply live graphics-setting changes from the menu. */
@@ -439,6 +506,7 @@ void platform_present_frame(const uint8_t *framebuffer) {
     draw_toast();                      /* screenshot toast above everything */
     SDL_SetRenderDrawColor(s_renderer, 0, 0, 0, 255);   /* restore */
     frame_log(framebuffer, rx, ry, rw, rh, &dst, menu_h);
+    glitch_watch(framebuffer, rx, ry, rw, rh);
     SDL_RenderPresent(s_renderer);
 
     /* Take screenshot after present */
