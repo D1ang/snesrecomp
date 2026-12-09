@@ -383,6 +383,33 @@ static void snesrecomp_capture_tick(void) {
  * which hands out the sound a frame at a time, at the frame's own pace.
  * Nothing is drawn: the picture has not changed, and counting a frame here
  * would shift every screenshot a test tour takes. */
+/* A line of the PPU's visible state, for diagnostics: brightness, blank,
+ * mode, and which layers are switched on. */
+void snesrecomp_ppu_state(char *buf, size_t n) {
+    if (!buf || !n) return;
+    buf[0] = 0;
+    if (!s_snes || !s_snes->ppu) return;
+    Ppu *p = s_snes->ppu;
+    int on = 0;
+    for (int i = 0; i < 5; i++) on |= (p->layer[i].mainScreenEnabled ? 1 : 0) << i;
+    snprintf(buf, n, "bright=%d blank=%d mode=%d lagen=%02X scroll=%d,%d",
+             p->brightness, p->forcedBlank ? 1 : 0, p->mode, on,
+             p->bgLayer[0].hScroll, p->bgLayer[0].vScroll);
+}
+
+/* The tile memory, for diagnostics: all 64 KB of VRAM. */
+void snesrecomp_copy_vram(uint8_t *dst64k) {
+    if (!s_snes || !s_snes->ppu || !dst64k) return;
+    memcpy(dst64k, s_snes->ppu->vram, 0x10000);
+}
+
+/* The sprite table, for diagnostics: 512 bytes of OAM plus the 32 high bytes. */
+void snesrecomp_copy_oam(uint8_t *dst544) {
+    if (!s_snes || !s_snes->ppu || !dst544) return;
+    memcpy(dst544, s_snes->ppu->oam, 512);
+    memcpy(dst544 + 512, s_snes->ppu->highOam, 32);
+}
+
 void snesrecomp_wait_tick(void) {
     if (!s_snes || !s_snes->apu || g_recomp_validating) return;
     long want = (s_snes->palTiming ? 641 : 534) * 32;

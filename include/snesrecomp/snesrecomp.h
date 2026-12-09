@@ -34,6 +34,7 @@
 #include "input.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 
 /*
  * Consume the shared recomp CLI flags from argv and return the new argc:
@@ -73,6 +74,9 @@ bool snesrecomp_begin_frame(void);
  */
 void snesrecomp_end_frame(void);
 void snesrecomp_wait_tick(void);
+void snesrecomp_copy_oam(uint8_t *dst544);
+void snesrecomp_copy_vram(uint8_t *dst64k);
+void snesrecomp_ppu_state(char *buf, size_t n);
 void snesrecomp_apply_frame_rate(void);
 
 /*

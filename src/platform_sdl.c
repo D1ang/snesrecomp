@@ -342,8 +342,20 @@ bool platform_init(const char *window_title, int scale) {
  * after it changes back to where it was. When that happens the three frames
  * are written out, so the one in the middle can be compared with its
  * neighbours. A handful of incidents is plenty; after that it stops. */
+#if defined(__GLIBC__) && !defined(_WIN32)
+#include <execinfo.h>
+#define GLITCH_TRACE 1
+#endif
+
 static void glitch_watch(const uint8_t *fb, int rx, int ry, int w, int h) {
     static int on = -1, saved, n;
+#ifdef GLITCH_TRACE
+    /* Who drove this frame: with the C stack of each of the three frames
+     * kept, the one in the middle says which routine was busy when the
+     * half-built picture went out. Only where backtrace() exists. */
+    static void *trace[3][24];
+    static int trace_n[3];
+#endif
     static uint8_t *keep[3];
     static size_t bytes;
     if (on < 0) {
@@ -357,6 +369,32 @@ static void glitch_watch(const uint8_t *fb, int rx, int ry, int w, int h) {
         bytes = need; n = 0;
     }
     if (!keep[0] || !keep[1] || !keep[2]) return;
+#ifdef GLITCH_TRACE
+    if (getenv("SNESRECOMP_GLITCH_DEBUG")) trace_n[n % 3] = backtrace(trace[n % 3], 24);
+#endif
+    /* A ring of hashes, to say whether the odd frame is one we have shown
+     * before -- a picture from the past coming back -- or a new mixture. */
+    static uint32_t ring[300]; static unsigned long ring_n;
+    {
+        uint32_t hh = 2166136261u;
+        for (int y = 0; y < h; y++) {
+            const uint8_t *row = fb + (size_t)(ry + y) * SNES_RENDER_WIDTH * 4 + (size_t)rx * 4;
+            for (int x = 0; x < w * 4; x++) { hh ^= row[x]; hh *= 16777619u; }
+        }
+        ring[ring_n % 300] = hh; ring_n++;
+    }
+    /* The sprite table of each of the three frames: a picture that misses
+     * sprites tells us whether the table was half-filled at that moment. */
+    static uint8_t oam[3][544];
+    snesrecomp_copy_oam(oam[n % 3]);
+    if (getenv("SNESRECOMP_GLITCH_DEBUG"))
+        fprintf(stderr, "[PRES] sprites=%02X%02X%02X%02X\n",
+                oam[n % 3][0], oam[n % 3][1], oam[n % 3][2], oam[n % 3][3]);
+    static uint8_t *vram[3];
+    if (!vram[0]) for (int i = 0; i < 3; i++) vram[i] = malloc(0x10000);
+    if (vram[n % 3]) snesrecomp_copy_vram(vram[n % 3]);
+    static char ppu_state[3][160];
+    snesrecomp_ppu_state(ppu_state[n % 3], sizeof ppu_state[0]);
     uint8_t *cur = keep[n % 3];
     for (int y = 0; y < h; y++)
         memcpy(cur + (size_t)y * w * 4,
@@ -391,7 +429,46 @@ static void glitch_watch(const uint8_t *fb, int rx, int ry, int w, int h) {
             }
             free(rgba);
         }
-        fprintf(stderr, "glitch: frame %d flashed (%ld pixels, %ld back)\n", n, ab, ac);
+        {
+            uint32_t want = ring[(ring_n - 2) % 300];
+            long back = -1;
+            for (unsigned long i = 3; i < 300 && i < ring_n; i++)
+                if (ring[(ring_n - 1 - i) % 300] == want) { back = (long)i; break; }
+            {
+            char name[256]; const char *pfx2 = getenv("SNESRECOMP_GLITCH_DUMP");
+            const char *tag3[3] = { "voor", "glitch", "na" };
+            for (int k = 0; k < 3; k++) {
+                char vn[256];
+                snprintf(vn, sizeof vn, "%s%02d_%s.vram", pfx2, saved, tag3[k]);
+                FILE *vf = fopen(vn, "wb");
+                if (vf && vram[(n - 3 + k) % 3]) {
+                    fwrite(vram[(n - 3 + k) % 3], 1, 0x10000, vf);
+                }
+                if (vf) fclose(vf);
+            }
+            snprintf(name, sizeof name, "%s%02d_oam.txt", pfx2, saved);
+            FILE *o = fopen(name, "w");
+            if (o) {
+                const char *tag2[3] = { "voor", "glitch", "na" };
+                for (int k = 0; k < 3; k++) {
+                    fprintf(o, "%s %s ", tag2[k], ppu_state[(n - 3 + k) % 3]);
+                    for (int i = 0; i < 544; i++) fprintf(o, "%02X", oam[(n - 3 + k) % 3][i]);
+                    fprintf(o, "\n");
+                }
+                fclose(o);
+            }
+        }
+        fprintf(stderr, "glitch: frame %lu flashed (%ld pixels, %ld back); "
+                    "the odd picture %s\n", ring_n - 2, ab, ac,
+                    back < 0 ? "is new" : "was shown before");
+            if (back >= 0) fprintf(stderr, "glitch: the same picture was %ld frames earlier\n", back);
+        }
+#ifdef GLITCH_TRACE
+        if (trace_n[(n - 2) % 3] > 0) {
+            fprintf(stderr, "glitch: the frame was driven from:\n");
+            backtrace_symbols_fd(trace[(n - 2) % 3], trace_n[(n - 2) % 3], 2);
+        }
+#endif
         saved++;
         n = 0;                                  /* start over, do not re-report */
     }
@@ -425,6 +502,8 @@ static void frame_log(const uint8_t *fb, int rx, int ry, int w, int h,
     Uint64 now = SDL_GetPerformanceCounter();
     double ms = prev ? (double)(now - prev) * 1000.0 / (double)SDL_GetPerformanceFrequency() : 0.0;
     prev = now;
+    uint8_t head[544]; snesrecomp_copy_oam(head);
+    fprintf(f, "oam=%02X%02X%02X%02X ", head[0], head[1], head[2], head[3]);
     fprintf(f, "%lu %08X %d,%d,%dx%d %d,%d,%dx%d %d %.2f\n", ++n, hash,
             rx, ry, w, h, dst->x, dst->y, dst->w, dst->h, menu_h, ms);
     if ((n % 60) == 0) fflush(f);
