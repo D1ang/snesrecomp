@@ -69,6 +69,25 @@ snes_func_t func_table_lookup(uint32_t snes_addr) {
 
 snes_func_t func_table_native(uint32_t snes_addr) { return func_table_lookup(snes_addr); }
 
+/* A routine the game asked for that has no translated body, and no emulated
+ * processor to fall back on, is the one thing a player can run into that we
+ * cannot see from here. SNESRECOMP_MISSING_REPORT names a file to collect
+ * them in -- one line per address, each reported once -- so a session can be
+ * sent back and the gap closed. */
+void snesrecomp_note_missing(const char *what, uint32_t snes_addr) {
+    static uint32_t seen[64];
+    static int n;
+    for (int i = 0; i < n; i++) if (seen[i] == snes_addr) return;
+    if (n < (int)(sizeof seen / sizeof *seen)) seen[n++] = snes_addr;
+    fprintf(stderr, "%s $%06X\n", what, snes_addr);
+    const char *path = getenv("SNESRECOMP_MISSING_REPORT");
+    if (!path || !*path) return;
+    FILE *f = fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "%s $%02X:%04X\n", what, (unsigned)(snes_addr >> 16), (unsigned)(snes_addr & 0xFFFF));
+    fclose(f);
+}
+
 static bool func_table_dispatch(uint32_t snes_addr, bool is_long) {
     /* A native body under lockstep check, or a framed intercept in the timed
      * loop, that calls a frame driver is suspended there (recomp_interp.c).
@@ -101,7 +120,7 @@ static bool func_table_dispatch(uint32_t snes_addr, bool is_long) {
         recomp_interp_call(snes_addr, is_long);
         return true;
     }
-    fprintf(stderr, "func_table: no function at $%06X\n", snes_addr);
+    snesrecomp_note_missing("not translated:", snes_addr);
     return false;
 }
 

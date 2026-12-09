@@ -28,6 +28,7 @@
 #include "snesrecomp/bus.h"
 
 #include "snes.h"
+#include <snesrecomp/snesrecomp.h>
 #include "cpu.h"
 #include "apu.h"
 
@@ -453,7 +454,8 @@ void recomp_set_redirect(uint32_t snes_addr) {
         while (i < n && seen[i] != snes_addr) i++;
         if (i == n && n < (int)(sizeof seen / sizeof *seen)) {
             seen[n++] = snes_addr;
-            fprintf(stderr, "recomp: nothing to hand $%06X to, C drives the frames\n", snes_addr);
+            extern void snesrecomp_note_missing(const char *what, uint32_t addr);
+            snesrecomp_note_missing("skipped, nothing to hand it to:", snes_addr);
         }
     }
     s_redirect = snes_addr;
