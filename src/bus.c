@@ -53,6 +53,7 @@ uint8_t *g_bus_read_mark = NULL;
 extern bool g_romlog_on;
 void romlog_note_native(uint32_t adr);
 void romlog_note_write(uint32_t adr, uint8_t val);
+bool recomp_frames_native(void);
 void romlog_note_wram_write(uint16_t addr);
 static inline void mark_wram_read(uint32_t off) {
     g_bus_read_mark[(off & 0x1FFFF) >> 3] |= (uint8_t)(1u << (off & 7));
@@ -135,8 +136,14 @@ void bus_write8(uint8_t bank, uint16_t addr, uint8_t val) {
                         snes->dma->channel[c].size, snes->dma->channel[c].mode);
             }
         }
+        /* With translated C driving the frames a transfer takes no time: see
+         * g_dma_atomic in dma.c. */
+        extern bool g_dma_atomic;
+        bool was_atomic = g_dma_atomic;
+        g_dma_atomic = recomp_frames_native();
         dma_handleDma(snes->dma, 8);  /* state 1→2 (arm) */
         dma_handleDma(snes->dma, 8);  /* state 2→0 (execute) */
+        g_dma_atomic = was_atomic;
     }
 }
 
