@@ -16,6 +16,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include "snesrecomp/snesrecomp.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include "snes.h"
@@ -154,7 +155,41 @@ static void wram_log(void) {
     s_wcount = 0;
 }
 
+
+/* SNESRECOMP_STATE_LOG=<file>: one line a frame with a fingerprint of the
+ * machine's memory -- WRAM, the sprite table and VRAM, each hashed on its
+ * own (FNV-1a). Two runs can then be compared line by line to find the
+ * first frame where they part ways, which narrows a difference between two
+ * builds or two engines down to one frame and one of the three stores. */
+static uint64_t fnv(const uint8_t *p, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+static void state_log(void) {
+    static FILE *f = (FILE *)-1;
+    static unsigned long frame;
+    if (f == (FILE *)-1) {
+        const char *path = getenv("SNESRECOMP_STATE_LOG");
+        f = (path && *path) ? fopen(path, "w") : NULL;
+    }
+    if (!f) return;
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn) return;
+    static uint8_t oam[544];
+    static uint8_t vram[0x10000];
+    snesrecomp_copy_oam(oam);
+    snesrecomp_copy_vram(vram);
+    fprintf(f, "%lu wram=%016llx oam=%016llx vram=%016llx\n", frame++,
+            (unsigned long long)fnv(sn->ram, 0x20000),
+            (unsigned long long)fnv(oam, sizeof oam),
+            (unsigned long long)fnv(vram, sizeof vram));
+    fflush(f);
+}
+
 void romlog_note_frame(void) {
+    state_log();
     dsp_log();
     wram_log();
     Snes *sn = snesrecomp_get_snes();
