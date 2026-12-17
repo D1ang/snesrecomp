@@ -44,6 +44,12 @@ endif()
 # quietly falling back to emulation.
 option(SNESRECOMP_EMULATED_CPU "Build the emulated 65816" ON)
 
+# OFF: src/dma_native.c takes the place of LakeSnes's DMA. It keeps the
+# hardware's registers but does a transfer in one go, without the cycle
+# bookkeeping an emulated CPU needs -- see docs/CHIP_USE.md for the modes
+# the game actually asks for.
+option(SNESRECOMP_EMULATED_DMA "Build the emulated DMA" ON)
+
 # --- LakeSnes hardware backend (static lib) ---
 # We compile all of LakeSnes's snes/ directory. The CPU and input modules
 # are included for completeness (DMA/etc. reference them), but in a recomp
@@ -56,11 +62,17 @@ else()
     set(LAKESNES_CPU_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/cpu_absent.c)
 endif()
 
+if(SNESRECOMP_EMULATED_DMA)
+    set(LAKESNES_DMA_SRC ${LAKESNES_DIR}/dma.c)
+else()
+    set(LAKESNES_DMA_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/dma_native.c)
+endif()
+
 add_library(lakesnes_hw STATIC
     ${LAKESNES_DIR}/apu.c
     ${LAKESNES_DIR}/cart.c
     ${LAKESNES_CPU_SRC}
-    ${LAKESNES_DIR}/dma.c
+    ${LAKESNES_DMA_SRC}
     ${LAKESNES_DIR}/dsp.c
     ${LAKESNES_DIR}/dsp1.c
     ${LAKESNES_DIR}/gsu.c
