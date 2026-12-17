@@ -48,6 +48,19 @@ void func_table_register(uint32_t snes_addr, snes_func_t func) {
     for (uint32_t i = 0; i < FUNC_TABLE_SIZE; i++) {
         uint32_t slot = (idx + i) & (FUNC_TABLE_SIZE - 1);
         if (!s_table[slot].occupied || s_table[slot].snes_addr == snes_addr) {
+            /* Two translation units registering the same address is a bug:
+             * which C function runs then depends on the link order, so a
+             * rebuild can change the game. SNESRECOMP_DUP_REPORT names them. */
+            if (s_table[slot].occupied && s_table[slot].func != func) {
+                static FILE *dup; static int tried;
+                if (!tried) {
+                    const char *path = getenv("SNESRECOMP_DUP_REPORT");
+                    dup = (path && *path) ? fopen(path, "w") : NULL;
+                    tried = 1;
+                }
+                if (dup) { fprintf(dup, "%06X %p -> %p\n", snes_addr,
+                                   (void *)s_table[slot].func, (void *)func); fflush(dup); }
+            }
             s_table[slot].snes_addr = snes_addr;
             s_table[slot].func = func;
             s_table[slot].occupied = true;

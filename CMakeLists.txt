@@ -50,6 +50,10 @@ option(SNESRECOMP_EMULATED_CPU "Build the emulated 65816" ON)
 # the game actually asks for.
 option(SNESRECOMP_EMULATED_DMA "Build the emulated DMA" ON)
 
+# OFF: src/input_native.c takes the place of LakeSnes's input.c. The code is
+# the same; it moves our own controller work out of the vendored tree.
+option(SNESRECOMP_EMULATED_INPUT "Build the controllers from the vendored tree" ON)
+
 # --- LakeSnes hardware backend (static lib) ---
 # We compile all of LakeSnes's snes/ directory. The CPU and input modules
 # are included for completeness (DMA/etc. reference them), but in a recomp
@@ -68,6 +72,12 @@ else()
     set(LAKESNES_DMA_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/dma_native.c)
 endif()
 
+if(SNESRECOMP_EMULATED_INPUT)
+    set(LAKESNES_INPUT_SRC ${LAKESNES_DIR}/input.c)
+else()
+    set(LAKESNES_INPUT_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/input_native.c)
+endif()
+
 add_library(lakesnes_hw STATIC
     ${LAKESNES_DIR}/apu.c
     ${LAKESNES_DIR}/cart.c
@@ -76,7 +86,7 @@ add_library(lakesnes_hw STATIC
     ${LAKESNES_DIR}/dsp.c
     ${LAKESNES_DIR}/dsp1.c
     ${LAKESNES_DIR}/gsu.c
-    ${LAKESNES_DIR}/input.c
+    ${LAKESNES_INPUT_SRC}
     ${LAKESNES_DIR}/ppu.c
     ${LAKESNES_DIR}/snes.c
     ${LAKESNES_DIR}/snes_other.c
