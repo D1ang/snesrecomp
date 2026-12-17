@@ -71,7 +71,63 @@ uint8_t bus_read8(uint8_t bank, uint16_t addr) {
     return snes_read(snes, flat);
 }
 
+/* SNESRECOMP_REG_LOG=<file>: counts the writes the game makes to each
+ * hardware register ($2100-$21FF and $4200-$43FF) and writes the tally at
+ * exit. It says which chip features a native PPU, APU or DMA would have to
+ * carry -- the ones that never see a write need no code at all. */
+static unsigned long g_reg_writes[0x400];
+static uint8_t g_reg_or[0x400];    /* OR of every value written */
+static uint8_t g_reg_seen[0x400][8];   /* the first eight distinct values */
+static uint8_t g_reg_nseen[0x400];
+void bus_reg_log_dump(void);
+
+static uint8_t g_last_reg_value;
+static uint8_t g_last_reg_bank;
+
+static void reg_log_note(uint16_t addr) {
+    static int armed;
+    if (!armed) {
+        const char *path = getenv("SNESRECOMP_REG_LOG");
+        armed = (path && *path) ? 1 : -1;
+        if (armed == 1) atexit(bus_reg_log_dump);
+    }
+    if (armed < 0) return;
+    /* Only the banks where these addresses are registers: $00-$3F and
+     * $80-$BF. In $7E/$7F the same addresses are plain WRAM, and the game
+     * writes there all the time -- the canvas lives in bank $7E. */
+    if ((g_last_reg_bank & 0x40) != 0) return;
+    int i = -1;
+    if (addr >= 0x2100 && addr <= 0x21FF) i = addr - 0x2100;
+    else if (addr >= 0x4200 && addr <= 0x43FF) i = 0x200 + (addr - 0x4200);
+    if (i < 0) return;
+    g_reg_writes[i]++;
+    g_reg_or[i] |= g_last_reg_value;
+    int known = 0;
+    for (int k = 0; k < g_reg_nseen[i]; k++)
+        if (g_reg_seen[i][k] == g_last_reg_value) { known = 1; break; }
+    if (!known && g_reg_nseen[i] < 8) g_reg_seen[i][g_reg_nseen[i]++] = g_last_reg_value;
+}
+
+void bus_reg_log_dump(void) {
+    const char *path = getenv("SNESRECOMP_REG_LOG");
+    if (!path || !*path) return;
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (int i = 0; i < 0x400; i++) {
+        if (!g_reg_writes[i]) continue;
+        uint16_t a = (i < 0x200) ? (uint16_t)(0x2100 + i) : (uint16_t)(0x4200 + (i - 0x200));
+        fprintf(f, "%04X %lu or=%02X waarden=", a, g_reg_writes[i], g_reg_or[i]);
+        for (int k = 0; k < g_reg_nseen[i]; k++) fprintf(f, "%s%02X", k ? "," : "", g_reg_seen[i][k]);
+        if (g_reg_nseen[i] == 8) fprintf(f, ",...");
+        fputc('\n', f);
+    }
+    fclose(f);
+}
+
 void bus_write8(uint8_t bank, uint16_t addr, uint8_t val) {
+    g_last_reg_value = val;
+    g_last_reg_bank = bank;
+    reg_log_note(addr);
     /* The mouse's own speed setting steps on when the console pulses the latch
      * without reading a packet (write 1 then 0 to $4016). That is how a game
      * changes it: Mario Paint's $01:DAF9 strobes until the mouse reports the

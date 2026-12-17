@@ -17,6 +17,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "snesrecomp/snesrecomp.h"
+
+void bus_reg_log_dump(void);   /* bus.c: SNESRECOMP_REG_LOG */
 #include <stdint.h>
 #include <stdbool.h>
 #include "snes.h"
@@ -367,5 +369,6 @@ void romlog_init(uint32_t rom_size) {
     sn->cpu->write = romlog_cpuWrite;
     g_romlog_on = true;
     atexit(romlog_dump);
+    atexit(bus_reg_log_dump);
     if (s_log) fprintf(stderr, "romlog: logging ROM reads to %s\n", s_path);
 }
