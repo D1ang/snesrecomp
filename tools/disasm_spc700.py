@@ -52,9 +52,13 @@ for base, mnem in ((0x00, "OR"), (0x20, "AND"), (0x40, "EOR"), (0x60, "CMP"),
     OPS[base + 0x18] = (mnem, "di")
     OPS[base + 0x19] = (mnem, "(X)(Y)")
     SIZE["(X)(Y)"] = 1
-    OPS[base + 0x0B] = (mnem.replace("OR", "ASL").replace("AND", "ROL")
-                            .replace("EOR", "LSR").replace("CMP", "ROR")
-                            .replace("ADC", "DEC").replace("SBC", "INC"), "d")
+    # The read-modify-write column of the same row holds a shift or a step
+    # instead of the row's own operation. Spelled out rather than patched
+    # together out of the name: "EOR".replace("OR", "ASL") gives "EASL",
+    # which is how LSR went by the wrong name here for a while.
+    SHIFT = {"OR": "ASL", "AND": "ROL", "EOR": "LSR",
+             "CMP": "ROR", "ADC": "DEC", "SBC": "INC"}
+    OPS[base + 0x0B] = (SHIFT[mnem], "d")
     OPS[base + 0x0C] = (OPS[base + 0x0B][0], "!a")
     OPS[base + 0x1B] = (OPS[base + 0x0B][0], "d+X")
     OPS[base + 0x1C] = (OPS[base + 0x0B][0], "A")
