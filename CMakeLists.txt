@@ -65,6 +65,10 @@ option(SNESRECOMP_EMULATED_PPU "Build the emulated PPU" ON)
 # never switches on.
 option(SNESRECOMP_EMULATED_DSP "Build the emulated sound mixer" ON)
 
+# OFF: src/machine_native.c is the machine the cartridge sits in -- the beam,
+# the clock, the interrupts, the bus and the processor's own registers.
+option(SNESRECOMP_EMULATED_MACHINE "Build the machine from the vendored tree" ON)
+
 # OFF: src/state_native.c writes the machine's state out and reads it back.
 # The bytes it lays down are the same either way -- a state has to survive a
 # rebuild, because F5 and F8 keep one on disk.
@@ -119,6 +123,12 @@ else()
     set(LAKESNES_DSP_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp_native.c)
 endif()
 
+if(SNESRECOMP_EMULATED_MACHINE)
+    set(LAKESNES_MACHINE_SRC ${LAKESNES_DIR}/snes.c)
+else()
+    set(LAKESNES_MACHINE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/machine_native.c)
+endif()
+
 if(SNESRECOMP_EMULATED_STATE)
     set(LAKESNES_STATE_SRC ${LAKESNES_DIR}/statehandler.c)
 else()
@@ -147,7 +157,7 @@ add_library(lakesnes_hw STATIC
     ${LAKESNES_DSP_SRC}
     ${LAKESNES_INPUT_SRC}
     ${LAKESNES_PPU_SRC}
-    ${LAKESNES_DIR}/snes.c
+    ${LAKESNES_MACHINE_SRC}
     ${LAKESNES_DIR}/spc.c
     ${LAKESNES_STATE_SRC}
 )
