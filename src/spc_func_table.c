@@ -18,6 +18,8 @@
 #include <stdbool.h>
 
 #include "spc.h"
+
+void spc_runOpcode(Spc *spc);
 #include "snesrecomp/spc_funcs.h"
 
 #define SPC_TABLE_BITS 10
@@ -122,19 +124,56 @@ void spc_return(void) {
  * cycles the original instructions cost. SNESRECOMP_SPC_CYCLES measures
  * those per instruction, so the number in a routine is counted, not
  * guessed. */
+/* Time spent inside routines this one called. spc_finish() adds it to the
+ * routine's own cost, because a caller cannot know beforehand how long the
+ * callee takes. */
+static unsigned long s_nested_ticks;
+
+/* Call another routine of the driver and let the chip run it to the end.
+ * The callee may be translated -- then the hook picks it up -- or not, and
+ * then the chip's own interpreter runs it; either way it costs what it
+ * costs and that time is charged to the caller. The return address is a
+ * sentinel the driver never executes, so the RET at the end of the callee
+ * lands on it and the loop stops. */
+#define SPC_CALL_SENTINEL 0xFFEE
+
+void spc_call(uint16_t addr) {
+    Spc *spc = s_spc;
+    uint8_t saved_sp = spc->sp;
+    uint16_t saved_pc = spc->pc;
+    /* The two pushes are the CALL's own work, not the callee's, so they are
+     * counted before the clock starts on the callee -- otherwise the caller
+     * is charged for them twice and every call runs two cycles long. */
+    spc_push8((uint8_t)(SPC_CALL_SENTINEL >> 8));
+    spc_push8((uint8_t)(SPC_CALL_SENTINEL & 0xff));
+    unsigned long before = g_spc_tick_count;
+    spc->pc = addr;
+    unsigned long guard = 0;
+    while (spc->pc != SPC_CALL_SENTINEL) {
+        spc_runOpcode(spc);
+        if (++guard > 2000000u) {
+            fprintf(stderr, "spc_call: $%04X komt niet terug\n", addr);
+            spc->sp = saved_sp;
+            break;
+        }
+    }
+    spc->pc = saved_pc;
+    s_nested_ticks += g_spc_tick_count - before;
+}
+
 /* Hold the clock until `cycle` cycles of the routine have passed, so the
  * access that follows happens where the chip would have made it. It only
  * matters for the registers at $00F2/$00F3, which are the mixer: it reads
  * them on its own clock, so a write that lands a few cycles early can fall
  * on the other side of a sample. For plain RAM only the total counts. */
 void spc_at(unsigned cycle) {
-    unsigned long used = g_spc_tick_count - s_entry_ticks;
+    unsigned long used = g_spc_tick_count - s_entry_ticks - s_nested_ticks;
     while (used++ < cycle) s_spc->idle(s_spc->mem, false);
 }
 
 void spc_finish(unsigned cycles) {
     spc_return();
-    unsigned long used = g_spc_tick_count - s_entry_ticks;
+    unsigned long used = g_spc_tick_count - s_entry_ticks - s_nested_ticks;
     while (used++ < cycles) s_spc->idle(s_spc->mem, false);
 }
 
@@ -142,8 +181,11 @@ static bool hook(Spc *spc) {
     s_spc = spc;
     spc_func_t fn = lookup(spc->pc);
     if (!fn) return false;
+    unsigned long outer = s_nested_ticks;
     s_entry_ticks = g_spc_tick_count;
+    s_nested_ticks = 0;
     fn();
+    s_nested_ticks = outer;
     return true;
 }
 

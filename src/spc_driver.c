@@ -119,6 +119,19 @@ static void spc_0A44(void) {
     spc_finish(19);
 }
 
+/* ---- $13F5: nothing but a call to $0A44 and a return. The chip spends
+ *      cycles 1-8 on the CALL itself, so the callee starts on cycle 9;
+ *      CALL (8) + RET (5) = 13 of its own, plus whatever $0A44 takes. ---- */
+static void spc_13F5(void) {
+    /* The CALL costs 8: three fetches, then the two pushes of the return
+     * address, then idles. spc_call() makes those two pushes itself, so it
+     * starts at cycle 7 and the callee begins on cycle 9, where the chip
+     * begins it. */
+    spc_at(6);
+    spc_call(0x0A44);
+    spc_finish(13);
+}
+
 void spc_funcs_register_all(void) {
     spc_func_register(0x13EE, spc_13EE);
     spc_func_register(0x13F1, spc_13F1);
@@ -127,4 +140,5 @@ void spc_funcs_register_all(void) {
     spc_func_register(0x0CAE, spc_0CAE);
     spc_func_register(0x0933, spc_0933);
     spc_func_register(0x0A44, spc_0A44);
+    spc_func_register(0x13F5, spc_13F5);
 }
