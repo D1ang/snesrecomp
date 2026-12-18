@@ -27,6 +27,7 @@ void     spc_push8(uint8_t val);
 uint8_t  spc_pop8(void);
 void     spc_return(void);
 void     spc_call(uint16_t addr);      /* run another routine of the driver */
+void     spc_jump(uint16_t addr);      /* carry on there instead of returning */      /* run another routine of the driver */
 void     spc_at(unsigned cycle);       /* wait until this cycle of the routine */
 void     spc_finish(unsigned cycles);  /* RET, then pad the chip's clock */
 

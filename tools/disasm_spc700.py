@@ -116,10 +116,15 @@ def text(ram, at):
     mnem, form = OPS.get(op, ("???", "-"))
     n = length(op)
     b = ram[at:at + n]
-    if form in ("d", "d+X", "d+Y", "#i", "u"):
-        arg = f"${b[1]:02X}"
+    suffix = {"d+X": "+X", "d+Y": "+Y", "[d+X]": "+X]", "[d]+Y": "]+Y"}
+    if form in ("d", "#i", "u"):
+        arg = ("#" if form == "#i" else "") + f"${b[1]:02X}"
+    elif form in ("d+X", "d+Y"):
+        arg = f"${b[1]:02X}{suffix[form]}"
+    elif form in ("[d+X]", "[d]+Y"):
+        arg = f"[${b[1]:02X}{suffix[form]}"
     elif form in ("!a", "!a+X", "!a+Y"):
-        arg = f"${b[2]:02X}{b[1]:02X}"
+        arg = f"${b[2]:02X}{b[1]:02X}" + ("+X" if form.endswith("+X") else "+Y" if form.endswith("+Y") else "")
     elif form in ("dd", "di", "ad"):
         arg = f"${b[1]:02X},${b[2]:02X}"
     elif form == "r":

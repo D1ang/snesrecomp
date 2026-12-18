@@ -132,6 +132,182 @@ static void spc_13F5(void) {
     spc_finish(13);
 }
 
+/* ---- $13EA: clear A and carry on at $13DF. The BEQ is always taken --
+ *      A was just made zero -- so this is a jump, not a branch.
+ *      MOV A,#$00 (2) + BEQ taken (4) = 6, and the chip goes on from
+ *      $13DF itself. ---- */
+static void spc_13EA(void) {
+    spc_cpu()->a = 0x00;
+    set_nz(0x00);
+    spc_at(6);
+    spc_jump(0x13DF);
+}
+
+/* ---- $0931: read the byte at [$30+X], then step that pointer on.
+ *      MOV A,[$30+X] (6) and from there it is $0933, which is translated
+ *      above: 16 cycles when the low byte does not wrap, 19 when it does.
+ *      ---- */
+static void spc_0931(void) {
+    Spc *spc = spc_cpu();
+    uint16_t at = spc_read16(dp((uint8_t)(0x30 + spc->x)));
+    spc->a = spc_read8(at);
+    set_nz(spc->a);
+    uint16_t lo = dp((uint8_t)(0x30 + spc->x));
+    uint8_t v = (uint8_t)(spc_read8(lo) + 1);
+    spc_write8(lo, v);
+    set_nz(v);
+    unsigned cycles = 6 + 16;
+    if (v == 0) {
+        uint16_t hi = dp((uint8_t)(0x31 + spc->x));
+        uint8_t h = (uint8_t)(spc_read8(hi) + 1);
+        spc_write8(hi, h);
+        set_nz(h);
+        cycles = 6 + 19;
+    }
+    spc->y = spc->a;
+    set_nz(spc->y);
+    spc_finish(cycles);
+}
+
+/* ---- $122C: three calls in a row, then return.
+ *      CALL (8) x3 + RET (5) = 29 of its own, plus what the three take.
+ *      Each call starts two cycles after the one before it ends, which is
+ *      where spc_call puts the return address. ---- */
+static void spc_122C(void) {
+    spc_at(6);   spc_call(0x1236);
+    spc_at(14);  spc_call(0x1244);
+    spc_at(22);  spc_call(0x1252);
+    spc_finish(29);
+}
+
+/* ---- $0B97: when bit 7 of $12 is set, put YA in $14 and then leave
+ *      YA - $14 behind in YA. With the bit clear the routine is only the
+ *      branch and the RET.
+ *      BBC (7, or 5 when it falls through) + MOVW $14,YA (5)
+ *      + MOVW YA,$0E (5) + SUBW $14 (5) + RET (5). ---- */
+static void spc_0B97(void) {
+    Spc *spc = spc_cpu();
+    bool bit7 = (spc_read8(dp(0x12)) & 0x80) != 0;
+    if (!bit7) {
+        spc_finish(7 + 5);                      /* branch taken, straight to the RET */
+        return;
+    }
+    uint16_t ya = (uint16_t)(spc->a | (spc->y << 8));
+    spc_write8(dp(0x14), (uint8_t)ya);          /* MOVW $14,YA */
+    spc_write8(dp(0x15), (uint8_t)(ya >> 8));
+    ya = spc_read16(dp(0x0E));                  /* MOVW YA,$0E */
+    spc->a = (uint8_t)ya;
+    spc->y = (uint8_t)(ya >> 8);
+    spc->z = ya == 0;
+    spc->n = (ya & 0x8000) != 0;
+    uint16_t value = (uint16_t)(spc_read16(dp(0x14)) ^ 0xffff);   /* SUBW $14 */
+    int result = ya + value + 1;
+    spc->v = (ya & 0x8000) == (value & 0x8000) && (value & 0x8000) != (result & 0x8000);
+    spc->h = ((ya & 0xfff) + (value & 0xfff) + 1) > 0xfff;
+    spc->c = result > 0xffff;
+    spc->z = (result & 0xffff) == 0;
+    spc->n = (result & 0x8000) != 0;
+    spc->a = (uint8_t)result;
+    spc->y = (uint8_t)(result >> 8);
+    spc_finish(5 + 5 + 5 + 5 + 5);
+}
+
+/* The chip's 16-bit increment of a direct-page word, flags and all: it
+ * writes the low byte back before reading the high one. */
+static void incw(uint8_t offset) {
+    Spc *spc = spc_cpu();
+    uint16_t lo = dp(offset), hi = dp((uint8_t)(offset + 1));
+    uint16_t value = (uint16_t)(spc_read8(lo) + 1);
+    spc_write8(lo, (uint8_t)value);
+    value = (uint16_t)(value + (spc_read8(hi) << 8));
+    spc_write8(hi, (uint8_t)(value >> 8));
+    spc->z = value == 0;
+    spc->n = (value & 0x8000) != 0;
+}
+
+/* ---- $0DFF: call $0B97, add the word at $10 to YA and put it back.
+ *      CALL (8) + ADDW $10 (5) + MOVW $10,YA (5) + RET (5) = 23 of its
+ *      own. ---- */
+static void spc_0DFF(void) {
+    Spc *spc = spc_cpu();
+    spc_at(6);
+    spc_call(0x0B97);
+    uint16_t ya = (uint16_t)(spc->a | (spc->y << 8));
+    uint16_t value = spc_read16(dp(0x10));
+    int result = ya + value;
+    spc->v = (ya & 0x8000) == (value & 0x8000) && (value & 0x8000) != (result & 0x8000);
+    spc->h = ((ya & 0xfff) + (value & 0xfff)) > 0xfff;
+    spc->c = result > 0xffff;
+    spc->z = (result & 0xffff) == 0;
+    spc->n = (result & 0x8000) != 0;
+    spc->a = (uint8_t)result;
+    spc->y = (uint8_t)(result >> 8);
+    spc_write8(dp(0x10), spc->a);                 /* MOVW $10,YA sets no flags */
+    spc_write8(dp(0x11), spc->y);
+    spc_finish(23);
+}
+
+/* ---- $0A82: copy the word at $0240+X into $30+X.
+ *      Four moves of 5 cycles and a RET of 5 = 25. ---- */
+static void spc_0A82(void) {
+    Spc *spc = spc_cpu();
+    spc->a = spc_read8((uint16_t)(0x0240 + spc->x));
+    set_nz(spc->a);
+    spc_write8(dp((uint8_t)(0x30 + spc->x)), spc->a);
+    spc->a = spc_read8((uint16_t)(0x0241 + spc->x));
+    set_nz(spc->a);
+    spc_write8(dp((uint8_t)(0x31 + spc->x)), spc->a);
+    spc_finish(25);
+}
+
+/* ---- $0B7A: copy the word at $0360+X into $10, high byte first.
+ *      5 + 4 + 5 + 4 + 5 = 23. ---- */
+static void spc_0B7A(void) {
+    Spc *spc = spc_cpu();
+    spc->a = spc_read8((uint16_t)(0x0361 + spc->x));
+    set_nz(spc->a);
+    spc_write8(dp(0x11), spc->a);
+    spc->a = spc_read8((uint16_t)(0x0360 + spc->x));
+    set_nz(spc->a);
+    spc_write8(dp(0x10), spc->a);
+    spc_finish(23);
+}
+
+/* ---- $0756: take the next two bytes the pointer at $40 points at, and
+ *      step the pointer twice. The first byte comes back in A, the second
+ *      in Y. 2+6+6+4+6+6+2+4+5 = 41. ---- */
+static void spc_0756(void) {
+    Spc *spc = spc_cpu();
+    spc->y = 0x00;
+    set_nz(0x00);
+    uint8_t first = spc_read8((uint16_t)(spc_read16(dp(0x40)) + spc->y));
+    spc->a = first;
+    set_nz(first);
+    incw(0x40);
+    spc_push8(first);                             /* PUSH A */
+    spc->a = spc_read8((uint16_t)(spc_read16(dp(0x40)) + spc->y));
+    set_nz(spc->a);
+    incw(0x40);
+    spc->y = spc->a;
+    set_nz(spc->y);
+    spc->a = spc_pop8();                          /* POP A sets no flags */
+    spc_finish(41);
+}
+
+/* ---- $0994: keep A in $0351+X, its low five bits in $0331+X, and clear
+ *      $0330+X. 6+2+6+2+6+5 = 27. ---- */
+static void spc_0994(void) {
+    Spc *spc = spc_cpu();
+    spc_write8((uint16_t)(0x0351 + spc->x), spc->a);
+    spc->a &= 0x1F;
+    set_nz(spc->a);
+    spc_write8((uint16_t)(0x0331 + spc->x), spc->a);
+    spc->a = 0x00;
+    set_nz(0x00);
+    spc_write8((uint16_t)(0x0330 + spc->x), 0x00);
+    spc_finish(27);
+}
+
 void spc_funcs_register_all(void) {
     spc_func_register(0x13EE, spc_13EE);
     spc_func_register(0x13F1, spc_13F1);
@@ -141,4 +317,13 @@ void spc_funcs_register_all(void) {
     spc_func_register(0x0933, spc_0933);
     spc_func_register(0x0A44, spc_0A44);
     spc_func_register(0x13F5, spc_13F5);
+    spc_func_register(0x13EA, spc_13EA);
+    spc_func_register(0x0931, spc_0931);
+    spc_func_register(0x122C, spc_122C);
+    spc_func_register(0x0B97, spc_0B97);
+    spc_func_register(0x0DFF, spc_0DFF);
+    spc_func_register(0x0A82, spc_0A82);
+    spc_func_register(0x0B7A, spc_0B7A);
+    spc_func_register(0x0756, spc_0756);
+    spc_func_register(0x0994, spc_0994);
 }

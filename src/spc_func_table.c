@@ -161,6 +161,14 @@ void spc_call(uint16_t addr) {
     s_nested_ticks += g_spc_tick_count - before;
 }
 
+/* Leave the routine by jumping somewhere else in the driver instead of
+ * returning: set where the chip carries on and let it do the rest. No RET,
+ * so the return address stays on the stack for whoever eventually does
+ * return. */
+void spc_jump(uint16_t addr) {
+    s_spc->pc = addr;
+}
+
 /* Hold the clock until `cycle` cycles of the routine have passed, so the
  * access that follows happens where the chip would have made it. It only
  * matters for the registers at $00F2/$00F3, which are the mixer: it reads
@@ -181,11 +189,17 @@ static bool hook(Spc *spc) {
     s_spc = spc;
     spc_func_t fn = lookup(spc->pc);
     if (!fn) return false;
-    unsigned long outer = s_nested_ticks;
+    /* A routine can call another one, so both of these have to come back
+     * as they were: the inner routine moves the entry mark, and without
+     * restoring it the outer routine thinks it started much later and
+     * pays out the wrong number of cycles. */
+    unsigned long outer_nested = s_nested_ticks;
+    unsigned long outer_entry = s_entry_ticks;
     s_entry_ticks = g_spc_tick_count;
     s_nested_ticks = 0;
     fn();
-    s_nested_ticks = outer;
+    s_nested_ticks = outer_nested;
+    s_entry_ticks = outer_entry;
     return true;
 }
 
