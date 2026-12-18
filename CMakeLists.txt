@@ -60,6 +60,11 @@ option(SNESRECOMP_EMULATED_INPUT "Build the controllers from the vendored tree" 
 # asks for per docs/CHIP_USE.md.
 option(SNESRECOMP_EMULATED_PPU "Build the emulated PPU" ON)
 
+# OFF: src/dsp_native.c mixes the sound instead of LakeSnes's dsp.c. Same
+# voices and the same hardware tables, without the echo stage the game
+# never switches on.
+option(SNESRECOMP_EMULATED_DSP "Build the emulated sound mixer" ON)
+
 # --- LakeSnes hardware backend (static lib) ---
 # We compile all of LakeSnes's snes/ directory. The CPU and input modules
 # are included for completeness (DMA/etc. reference them), but in a recomp
@@ -90,12 +95,18 @@ else()
     set(LAKESNES_PPU_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/ppu_native.c)
 endif()
 
+if(SNESRECOMP_EMULATED_DSP)
+    set(LAKESNES_DSP_SRC ${LAKESNES_DIR}/dsp.c)
+else()
+    set(LAKESNES_DSP_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp_native.c)
+endif()
+
 add_library(lakesnes_hw STATIC
     ${LAKESNES_DIR}/apu.c
     ${LAKESNES_DIR}/cart.c
     ${LAKESNES_CPU_SRC}
     ${LAKESNES_DMA_SRC}
-    ${LAKESNES_DIR}/dsp.c
+    ${LAKESNES_DSP_SRC}
     ${LAKESNES_DIR}/dsp1.c
     ${LAKESNES_DIR}/gsu.c
     ${LAKESNES_INPUT_SRC}

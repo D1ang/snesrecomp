@@ -69,6 +69,19 @@ static void snesrecomp_output_audio(void) {
         s_audio_buf[i * 2] = dsp->sampleBuffer[at * 2];
         s_audio_buf[i * 2 + 1] = dsp->sampleBuffer[at * 2 + 1];
     }
+    {   /* SNESRECOMP_AUDIO_DUMP=<file>: the samples themselves, 16-bit
+         * stereo as the chip made them. Two builds can then be compared
+         * sample for sample -- the sound's equivalent of the tour's
+         * screenshots, and the only honest way to tell whether a sound
+         * chip of our own does the same thing as the emulated one. */
+        static FILE *dump; static int tried;
+        if (!tried) {
+            const char *path = getenv("SNESRECOMP_AUDIO_DUMP");
+            dump = (path && *path) ? fopen(path, "wb") : NULL;
+            tried = 1;
+        }
+        if (dump && n > 0) fwrite(s_audio_buf, sizeof(int16_t), (size_t)n * 2, dump);
+    }
     s_audio_read = end;
     s_apu_frame_prev = s_snes->apu->cycles;   /* the chip's time is accounted for */
     platform_queue_audio(s_audio_buf, n);
