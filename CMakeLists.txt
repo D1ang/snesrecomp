@@ -54,6 +54,12 @@ option(SNESRECOMP_EMULATED_DMA "Build the emulated DMA" ON)
 # the same; it moves our own controller work out of the vendored tree.
 option(SNESRECOMP_EMULATED_INPUT "Build the controllers from the vendored tree" ON)
 
+# OFF: src/ppu_native.c draws the picture instead of LakeSnes's ppu.c. The
+# register file is the hardware's; the drawing is ours and covers modes 1
+# and 2, sprites, one window, mosaic and simple colour math -- what the game
+# asks for per docs/CHIP_USE.md.
+option(SNESRECOMP_EMULATED_PPU "Build the emulated PPU" ON)
+
 # --- LakeSnes hardware backend (static lib) ---
 # We compile all of LakeSnes's snes/ directory. The CPU and input modules
 # are included for completeness (DMA/etc. reference them), but in a recomp
@@ -78,6 +84,12 @@ else()
     set(LAKESNES_INPUT_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/input_native.c)
 endif()
 
+if(SNESRECOMP_EMULATED_PPU)
+    set(LAKESNES_PPU_SRC ${LAKESNES_DIR}/ppu.c)
+else()
+    set(LAKESNES_PPU_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/ppu_native.c)
+endif()
+
 add_library(lakesnes_hw STATIC
     ${LAKESNES_DIR}/apu.c
     ${LAKESNES_DIR}/cart.c
@@ -87,7 +99,7 @@ add_library(lakesnes_hw STATIC
     ${LAKESNES_DIR}/dsp1.c
     ${LAKESNES_DIR}/gsu.c
     ${LAKESNES_INPUT_SRC}
-    ${LAKESNES_DIR}/ppu.c
+    ${LAKESNES_PPU_SRC}
     ${LAKESNES_DIR}/snes.c
     ${LAKESNES_DIR}/snes_other.c
     ${LAKESNES_DIR}/spc.c
