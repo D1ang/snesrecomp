@@ -24,6 +24,14 @@
 #define SMK_CONFIG_PATH "smk_config.ini"
 #define SMK_REPO_URL "https://github.com/sp00nznet/mk"
 
+/* The defaults are the kart's, so a host that sets nothing keeps the menus
+ * it always had. */
+static MenuHost g_host = { SMK_REPO_URL, 2, 1, 1 };
+
+void menu_overlay_set_host(const MenuHost *host) {
+    if (host) g_host = *host;
+}
+
 /* Button display names, indexed by SNES_BTN_IDX_* (B,Y,Select,Start,Up,Down,
  * Left,Right,A,X,L,R). */
 static const char *kBtnNames[SMK_BTN_COUNT] = {
@@ -307,10 +315,14 @@ static void draw_controller_window(void) {
         ImGui::Text("Gamepads connected: %d", npads);
         ImGui::TextDisabled("Click a cell, then press a key / pad button. Esc cancels.");
         ImGui::Separator();
-        if (ImGui::BeginTabBar("players")) {
-            if (ImGui::BeginTabItem("Player 1")) { draw_player_tab(0); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("Player 2")) { draw_player_tab(1); ImGui::EndTabItem(); }
-            ImGui::EndTabBar();
+        if (g_host.players > 1) {
+            if (ImGui::BeginTabBar("players")) {
+                if (ImGui::BeginTabItem("Player 1")) { draw_player_tab(0); ImGui::EndTabItem(); }
+                if (ImGui::BeginTabItem("Player 2")) { draw_player_tab(1); ImGui::EndTabItem(); }
+                ImGui::EndTabBar();
+            }
+        } else {
+            draw_player_tab(0);          /* one player: no tabs to pick from */
         }
         ImGui::Separator();
         if (ImGui::Button("Save")) config_save();
@@ -371,8 +383,8 @@ static void draw_about_window(void) {
         ImGui::BulletText("Developer: Nintendo (1992)");
         ImGui::Spacing();
         ImGui::TextUnformatted("Source repository:");
-        ImGui::TextWrapped("%s", SMK_REPO_URL);
-        if (ImGui::Button("Open repository in browser")) SDL_OpenURL(SMK_REPO_URL);
+        ImGui::TextWrapped("%s", g_host.repo_url);
+        if (ImGui::Button("Open repository in browser")) SDL_OpenURL(g_host.repo_url);
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextDisabled("First SNES title in the sp00nznet portfolio.");
@@ -430,7 +442,7 @@ extern "C" void menu_overlay_render(struct SDL_Renderer *renderer) {
             ImGui::MenuItem("Show FPS",  NULL, (bool *)&g.show_fps);
             ImGui::EndMenu();
         }
-        if (ImGui::BeginMenu("Engine")) {
+        if (g_host.emulated_cpu && ImGui::BeginMenu("Engine")) {
             /* Which path runs the game. The translated one needs no emulated
              * 65816 at all; the other keeps it underneath and is what the
              * routines are validated against. The choice is made at startup. */
@@ -447,7 +459,8 @@ extern "C" void menu_overlay_render(struct SDL_Renderer *renderer) {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Controller")) {
-            ImGui::MenuItem("Configure (P1 / P2)...", NULL, &g.show_controller);
+            ImGui::MenuItem(g_host.players > 1 ? "Configure (P1 / P2)..." : "Configure...",
+                            NULL, &g.show_controller);
             ImGui::Separator();
             ImGui::MenuItem("SNES mouse (speed setting works)", NULL, &g.mouse_relative);
             if (ImGui::IsItemHovered())
@@ -456,7 +469,7 @@ extern "C" void menu_overlay_render(struct SDL_Renderer *renderer) {
                                   "Off: the pointer follows your desktop mouse exactly.");
             ImGui::EndMenu();
         }
-        if (ImGui::BeginMenu("Multiplayer")) {
+        if (g_host.multiplayer && ImGui::BeginMenu("Multiplayer")) {
             ImGui::MenuItem("Connect (Host / Join)...", NULL, &g.show_mp);
             ImGui::Separator();
             ImGui::TextDisabled("%s", mp_status_text());
@@ -464,7 +477,7 @@ extern "C" void menu_overlay_render(struct SDL_Renderer *renderer) {
         }
         if (ImGui::BeginMenu("Help")) {
             ImGui::MenuItem("About", NULL, &g.show_about);
-            if (ImGui::MenuItem("Source repository")) SDL_OpenURL(SMK_REPO_URL);
+            if (ImGui::MenuItem("Source repository")) SDL_OpenURL(g_host.repo_url);
             ImGui::EndMenu();
         }
         ImGui::EndMainMenuBar();

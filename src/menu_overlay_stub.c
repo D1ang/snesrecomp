@@ -8,6 +8,7 @@
 
 void  menu_overlay_init(struct SDL_Window *w, struct SDL_Renderer *r) { (void)w; (void)r; }
 void  menu_overlay_shutdown(void) {}
+void  menu_overlay_set_host(const struct MenuHost *h) { (void)h; }
 int   menu_overlay_process_event(const void *e) { (void)e; return 0; }
 void  menu_overlay_render(struct SDL_Renderer *r) { (void)r; }
 int   menu_overlay_is_active(void) { return 0; }
