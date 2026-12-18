@@ -14,6 +14,9 @@ struct Spc;
 typedef void (*spc_func_t)(void);
 
 void spc_func_register(uint16_t addr, spc_func_t func);
+/* One piece of a routine that is registered in pieces; `group` is the
+ * address the whole routine starts at, for SNESRECOMP_SPC_ONLY. */
+void spc_func_register_part(uint16_t group, uint16_t addr, spc_func_t func);
 void spc_funcs_install(struct Spc *spc);
 void spc_funcs_register_all(void);   /* written by hand, one call per routine */
 void spc_funcs_report(void);         /* SNESRECOMP_SPC_FUNCS=<file> */
@@ -27,7 +30,7 @@ void     spc_push8(uint8_t val);
 uint8_t  spc_pop8(void);
 void     spc_return(void);
 void     spc_call(uint16_t addr);      /* run another routine of the driver */
-void     spc_jump(uint16_t addr);      /* carry on there instead of returning */      /* run another routine of the driver */
+void     spc_jump(uint16_t addr);      /* carry on there instead of returning */
 void     spc_at(unsigned cycle);       /* wait until this cycle of the routine */
 void     spc_finish(unsigned cycles);  /* RET, then pad the chip's clock */
 

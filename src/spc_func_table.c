@@ -52,8 +52,23 @@ static bool wanted(uint16_t addr) {
     return strstr(only, want) != NULL;
 }
 
+static void spc_func_register_always(uint16_t addr, spc_func_t func);
+
+/* A routine that talks to the other processor is registered in pieces, one
+ * per instruction boundary that has to stay a boundary (see spc_driver.c).
+ * The pieces belong together, so SNESRECOMP_SPC_ONLY names only the
+ * address the routine starts at and `group` carries it. */
+void spc_func_register_part(uint16_t group, uint16_t addr, spc_func_t func) {
+    if (!wanted(group)) return;
+    spc_func_register_always(addr, func);
+}
+
 void spc_func_register(uint16_t addr, spc_func_t func) {
     if (!wanted(addr)) return;
+    spc_func_register_always(addr, func);
+}
+
+static void spc_func_register_always(uint16_t addr, spc_func_t func) {
     unsigned idx = slot_of(addr);
     for (unsigned i = 0; i < SPC_TABLE_SIZE; i++) {
         unsigned slot = (idx + i) & (SPC_TABLE_SIZE - 1);
