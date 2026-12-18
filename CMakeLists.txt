@@ -65,6 +65,11 @@ option(SNESRECOMP_EMULATED_PPU "Build the emulated PPU" ON)
 # never switches on.
 option(SNESRECOMP_EMULATED_DSP "Build the emulated sound mixer" ON)
 
+# OFF: src/state_native.c writes the machine's state out and reads it back.
+# The bytes it lays down are the same either way -- a state has to survive a
+# rebuild, because F5 and F8 keep one on disk.
+option(SNESRECOMP_EMULATED_STATE "Build the state writer from the vendored tree" ON)
+
 # OFF: src/apu_native.c is the sound chip's shell -- its clock, its three
 # timers and the letterbox between the two processors. Not its processor:
 # that is the driver being translated in src/spc_driver.c, and LakeSnes's
@@ -114,6 +119,12 @@ else()
     set(LAKESNES_DSP_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp_native.c)
 endif()
 
+if(SNESRECOMP_EMULATED_STATE)
+    set(LAKESNES_STATE_SRC ${LAKESNES_DIR}/statehandler.c)
+else()
+    set(LAKESNES_STATE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/state_native.c)
+endif()
+
 if(SNESRECOMP_EMULATED_APU)
     set(LAKESNES_APU_SRC ${LAKESNES_DIR}/apu.c)
 else()
@@ -138,7 +149,7 @@ add_library(lakesnes_hw STATIC
     ${LAKESNES_PPU_SRC}
     ${LAKESNES_DIR}/snes.c
     ${LAKESNES_DIR}/spc.c
-    ${LAKESNES_DIR}/statehandler.c
+    ${LAKESNES_STATE_SRC}
 )
 target_include_directories(lakesnes_hw PUBLIC ${LAKESNES_DIR})
 # Suppress warnings in third-party code
