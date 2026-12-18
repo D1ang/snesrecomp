@@ -65,6 +65,13 @@ option(SNESRECOMP_EMULATED_PPU "Build the emulated PPU" ON)
 # never switches on.
 option(SNESRECOMP_EMULATED_DSP "Build the emulated sound mixer" ON)
 
+# OFF: src/cart_native.c maps the cartridge and src/rom_native.c loads it.
+# This game sits in a plain LoROM cartridge of 1 MiB with 32 KiB of
+# battery-backed RAM, so that is all those two map, and the SuperFX and the
+# DSP-1 that the vendored mapper mentions -- 2904 lines of coprocessor this
+# cartridge does not have -- leave the program with them.
+option(SNESRECOMP_EMULATED_CART "Build the mapper for every cartridge type" ON)
+
 # --- LakeSnes hardware backend (static lib) ---
 # We compile all of LakeSnes's snes/ directory. The CPU and input modules
 # are included for completeness (DMA/etc. reference them), but in a recomp
@@ -101,18 +108,23 @@ else()
     set(LAKESNES_DSP_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp_native.c)
 endif()
 
+if(SNESRECOMP_EMULATED_CART)
+    set(LAKESNES_CART_SRC ${LAKESNES_DIR}/cart.c ${LAKESNES_DIR}/snes_other.c
+                          ${LAKESNES_DIR}/dsp1.c ${LAKESNES_DIR}/gsu.c)
+else()
+    set(LAKESNES_CART_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/cart_native.c
+                          ${CMAKE_CURRENT_SOURCE_DIR}/src/rom_native.c)
+endif()
+
 add_library(lakesnes_hw STATIC
     ${LAKESNES_DIR}/apu.c
-    ${LAKESNES_DIR}/cart.c
+    ${LAKESNES_CART_SRC}
     ${LAKESNES_CPU_SRC}
     ${LAKESNES_DMA_SRC}
     ${LAKESNES_DSP_SRC}
-    ${LAKESNES_DIR}/dsp1.c
-    ${LAKESNES_DIR}/gsu.c
     ${LAKESNES_INPUT_SRC}
     ${LAKESNES_PPU_SRC}
     ${LAKESNES_DIR}/snes.c
-    ${LAKESNES_DIR}/snes_other.c
     ${LAKESNES_DIR}/spc.c
     ${LAKESNES_DIR}/statehandler.c
 )
