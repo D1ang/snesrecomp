@@ -1,10 +1,51 @@
 /*
- * menu_overlay_stub.c — no-op implementation used when SNESRECOMP_MENU is OFF
- * (e.g. consumers that don't want the ImGui dependency). Keeps platform_sdl.c
- * and input.c linking with sensible defaults (no overlay, default bindings).
+ * menu_overlay_stub.c -- no menu bar, used when SNESRECOMP_MENU is OFF.
+ *
+ * There is no overlay and nothing is drawn over the picture, but the
+ * settings are still honoured: the same smk_config.ini the overlay writes
+ * is read once at startup. Someone who turns the bar off keeps the window
+ * scale, the frame rate and the rest they had, and can still change them by
+ * editing that file. Without this the build silently fell back to other
+ * defaults -- 50 Hz, a smoothing filter, and the timed engine.
  */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "snesrecomp/menu_overlay.h"
 #include "snesrecomp/input.h"
+
+#define SMK_CONFIG_PATH "smk_config.ini"
+
+static struct {
+    int scale, vsync, filter, scanlines, show_fps, rate60, engine_native;
+    int volume, snes_mouse, mute;
+} s_cfg = { 3, 1, 1, 0, 0, 1, 1, 100, 0, 0 };
+
+static void config_read_once(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    FILE *f = fopen(SMK_CONFIG_PATH, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        if (!eq || line[0] == '#') continue;
+        *eq = 0;
+        int v = atoi(eq + 1);
+        struct { const char *name; int *at; } keys[] = {
+            {"scale", &s_cfg.scale}, {"vsync", &s_cfg.vsync}, {"filter", &s_cfg.filter},
+            {"scanlines", &s_cfg.scanlines}, {"show_fps", &s_cfg.show_fps},
+            {"rate60", &s_cfg.rate60}, {"engine_native", &s_cfg.engine_native},
+            {"volume", &s_cfg.volume}, {"snes_mouse", &s_cfg.snes_mouse},
+            {"mute", &s_cfg.mute},
+        };
+        for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++)
+            if (!strcmp(line, keys[i].name)) *keys[i].at = v;
+    }
+    fclose(f);
+}
 
 void  menu_overlay_init(struct SDL_Window *w, struct SDL_Renderer *r) { (void)w; (void)r; }
 void  menu_overlay_shutdown(void) {}
@@ -18,15 +59,18 @@ int   menu_overlay_quit_requested(void) { return 0; }
 int   menu_overlay_take_reset(void) { return 0; }
 int   menu_overlay_take_save_state(void) { return 0; }
 int   menu_overlay_take_load_state(void) { return 0; }
-int   menu_overlay_get_scale(void) { return 3; }
-int   menu_overlay_get_vsync(void) { return 1; }
-int   menu_overlay_get_filter(void) { return 1; }
-int   menu_overlay_get_scanlines(void) { return 0; }
-int   menu_overlay_get_show_fps(void) { return 0; }
-int   menu_overlay_get_rate60(void)   { return 0; }
-int   menu_overlay_get_engine_native(void) { return 0; }
-float menu_overlay_get_volume(void) { return 1.0f; }
-int   menu_overlay_get_mouse_relative(void) { return 0; }
+int   menu_overlay_get_scale(void) { config_read_once(); return s_cfg.scale; }
+int   menu_overlay_get_vsync(void) { config_read_once(); return s_cfg.vsync; }
+int   menu_overlay_get_filter(void) { config_read_once(); return s_cfg.filter; }
+int   menu_overlay_get_scanlines(void) { config_read_once(); return s_cfg.scanlines; }
+int   menu_overlay_get_show_fps(void) { config_read_once(); return s_cfg.show_fps; }
+int   menu_overlay_get_rate60(void) { config_read_once(); return s_cfg.rate60; }
+int   menu_overlay_get_engine_native(void) { config_read_once(); return s_cfg.engine_native; }
+float menu_overlay_get_volume(void) {
+    config_read_once();
+    return s_cfg.mute ? 0.0f : (float)s_cfg.volume / 100.0f;
+}
+int   menu_overlay_get_mouse_relative(void) { config_read_once(); return s_cfg.snes_mouse; }
 
 /* Default keyboard bindings (P1 snes9x-style; P2 right-hand cluster). */
 int menu_overlay_key_for_button(int player, int idx) {
