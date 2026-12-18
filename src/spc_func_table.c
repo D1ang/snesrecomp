@@ -180,6 +180,27 @@ void spc_call(uint16_t addr) {
  * returning: set where the chip carries on and let it do the rest. No RET,
  * so the return address stays on the stack for whoever eventually does
  * return. */
+/* Hand the chip a CALL instead of running the callee nested.
+ *
+ * spc_call runs the callee to completion inside one instruction of the
+ * chip, which is right for a callee that only touches memory. It is wrong
+ * for one that waits on the other processor: the other processor gets its
+ * turn only between instructions, so a wait inside spc_call waits forever.
+ * $0E9F, the upload handshake, spins on $00F4 until $CC appears there, and
+ * translating the CALL to it as a nested call hung the driver outright.
+ *
+ * This does what the CALL does and then stops: the two pushes, and the
+ * callee's address handed back to the chip, which goes there as its next
+ * instruction. `at` is the cycle the CALL starts on, and `ret` the address
+ * the callee returns to -- which has to be a piece of its own, or left to
+ * the chip. */
+void spc_call_handover(unsigned at, uint16_t callee, uint16_t ret) {
+    spc_at(at + 6);                        /* the CALL's first six cycles */
+    spc_push8((uint8_t)(ret >> 8));
+    spc_push8((uint8_t)(ret & 0xff));
+    s_spc->pc = callee;
+}
+
 void spc_jump(uint16_t addr) {
     s_spc->pc = addr;
 }
