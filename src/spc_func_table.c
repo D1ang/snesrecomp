@@ -223,6 +223,6 @@ void spc_funcs_report(void) {
         total += s_calls[i];
         n++;
     }
-    fprintf(f, "# %d vertaalde routines, %lu aanroepen\n", n, total);
+    fprintf(f, "# %d vertaalde routines, %lu aanroepen, %lu chipcycli\n", n, total, g_spc_tick_count);
     fclose(f);
 }
