@@ -79,13 +79,12 @@ int menu_overlay_pad_button_for_button(int player, int snes_btn_idx);
 
 /* What the program using this overlay is, so the menu bar shows what
  * applies to it. snesrecomp serves more than one recompilation: without
- * this every game got the kart's menus, including a Multiplayer entry and
- * a link to the kart's repository. The defaults keep that behaviour, so a
+ * this every game got the kart's menus, including a second player and a
+ * link to the kart's repository. The defaults keep that behaviour, so a
  * host that says nothing sees no change. */
 typedef struct MenuHost {
     const char *repo_url;    /* Help -> Source repository */
     int players;             /* 1 hides the P2 half of the controller box */
-    int multiplayer;         /* 0 hides the Multiplayer menu */
     int emulated_cpu;        /* 0 hides the Engine menu: there is no choice */
 } MenuHost;
 
