@@ -65,6 +65,12 @@ option(SNESRECOMP_EMULATED_PPU "Build the emulated PPU" ON)
 # never switches on.
 option(SNESRECOMP_EMULATED_DSP "Build the emulated sound mixer" ON)
 
+# OFF: src/apu_native.c is the sound chip's shell -- its clock, its three
+# timers and the letterbox between the two processors. Not its processor:
+# that is the driver being translated in src/spc_driver.c, and LakeSnes's
+# spc.c still runs whatever of it is not translated yet.
+option(SNESRECOMP_EMULATED_APU "Build the sound chip's shell from the vendored tree" ON)
+
 # OFF: src/cart_native.c maps the cartridge and src/rom_native.c loads it.
 # This game sits in a plain LoROM cartridge of 1 MiB with 32 KiB of
 # battery-backed RAM, so that is all those two map, and the SuperFX and the
@@ -108,6 +114,12 @@ else()
     set(LAKESNES_DSP_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp_native.c)
 endif()
 
+if(SNESRECOMP_EMULATED_APU)
+    set(LAKESNES_APU_SRC ${LAKESNES_DIR}/apu.c)
+else()
+    set(LAKESNES_APU_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/apu_native.c)
+endif()
+
 if(SNESRECOMP_EMULATED_CART)
     set(LAKESNES_CART_SRC ${LAKESNES_DIR}/cart.c ${LAKESNES_DIR}/snes_other.c
                           ${LAKESNES_DIR}/dsp1.c ${LAKESNES_DIR}/gsu.c)
@@ -117,7 +129,7 @@ else()
 endif()
 
 add_library(lakesnes_hw STATIC
-    ${LAKESNES_DIR}/apu.c
+    ${LAKESNES_APU_SRC}
     ${LAKESNES_CART_SRC}
     ${LAKESNES_CPU_SRC}
     ${LAKESNES_DMA_SRC}
