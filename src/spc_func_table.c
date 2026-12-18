@@ -39,7 +39,19 @@ static unsigned slot_of(uint16_t addr) {
     return (unsigned)(addr * 2654435761u) >> (32 - SPC_TABLE_BITS);
 }
 
+/* SNESRECOMP_SPC_ONLY=13EE,141D,... registers just those routines. A
+ * translation that breaks the sound is found by halving this list, which
+ * beats rebuilding for every guess. */
+static bool wanted(uint16_t addr) {
+    const char *only = getenv("SNESRECOMP_SPC_ONLY");
+    if (!only || !*only) return true;
+    char want[8];
+    snprintf(want, sizeof want, "%04X", addr);
+    return strstr(only, want) != NULL;
+}
+
 void spc_func_register(uint16_t addr, spc_func_t func) {
+    if (!wanted(addr)) return;
     unsigned idx = slot_of(addr);
     for (unsigned i = 0; i < SPC_TABLE_SIZE; i++) {
         unsigned slot = (idx + i) & (SPC_TABLE_SIZE - 1);
@@ -110,6 +122,16 @@ void spc_return(void) {
  * cycles the original instructions cost. SNESRECOMP_SPC_CYCLES measures
  * those per instruction, so the number in a routine is counted, not
  * guessed. */
+/* Hold the clock until `cycle` cycles of the routine have passed, so the
+ * access that follows happens where the chip would have made it. It only
+ * matters for the registers at $00F2/$00F3, which are the mixer: it reads
+ * them on its own clock, so a write that lands a few cycles early can fall
+ * on the other side of a sample. For plain RAM only the total counts. */
+void spc_at(unsigned cycle) {
+    unsigned long used = g_spc_tick_count - s_entry_ticks;
+    while (used++ < cycle) s_spc->idle(s_spc->mem, false);
+}
+
 void spc_finish(unsigned cycles) {
     spc_return();
     unsigned long used = g_spc_tick_count - s_entry_ticks;
