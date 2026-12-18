@@ -127,6 +127,8 @@ endif()
 # --- snesrecomp adapter library (static lib) ---
 add_library(snesrecomp STATIC
     src/snesrecomp.c
+    src/spc_func_table.c
+    src/spc_driver.c
     src/cpu.c
     src/bus.c
     src/romlog.c

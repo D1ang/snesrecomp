@@ -6,6 +6,7 @@
  */
 
 #include "snesrecomp/snesrecomp.h"
+#include "snesrecomp/spc_funcs.h"
 #include "snesrecomp/mp_session.h"
 #include "snesrecomp/menu_overlay.h"
 #include "snes.h"
@@ -155,6 +156,9 @@ int snesrecomp_parse_args(int argc, char **argv) {
 bool snesrecomp_init(const char *window_title, int scale) {
     /* Create LakeSnes instance (allocates CPU, PPU, APU, DMA, Cart) */
     s_snes = snes_init();
+    /* The sound driver's translated routines take over from the chip
+     * wherever one exists; with none registered this changes nothing. */
+    spc_funcs_install(s_snes->apu->spc);
     if (!s_snes) {
         fprintf(stderr, "snesrecomp: failed to create SNES instance\n");
         return false;
