@@ -4612,8 +4612,10 @@ static void spc_1382(void) {
     body_09EE(t + 3);                              /* JMP $09EE */
 }
 
-/* ---- $09BB: lay a note down at $02B0 and $02A1, its pitch at $B1+X and
- *      $02C1, and clear $02B1. ---- */
+static void body_09C7(unsigned t);               /* the shared tail, below */
+
+/* ---- $09BB: lay a note down at $02B0 and $02A1 through $0931, and let the
+ *      shared tail at $09C7 finish it. ---- */
 static void spc_09BB(void) {
     Spc *spc = spc_cpu();
     unsigned t = 0;
@@ -4623,14 +4625,7 @@ static void spc_09BB(void) {
     {   uint16_t at = (uint16_t)(0x02A1 + spc->x);
         spc_read8(at);  spc_write8(at, spc->a);  }           t += 6;
     spc_at(t + 6);  spc_call(0x0931);                        t += 8;
-    {   uint16_t at = dp((uint8_t)(0xB1 + spc->x));
-        spc_read8(at);  spc_write8(at, spc->a);  }           t += 5;
-    {   uint16_t at = (uint16_t)(0x02C1 + spc->x);
-        spc_read8(at);  spc_write8(at, spc->a);  }           t += 6;
-    spc->a = 0x00;  set_nz(0x00);                            t += 2;
-    {   uint16_t at = (uint16_t)(0x02B1 + spc->x);
-        spc_read8(at);  spc_write8(at, spc->a);  }           t += 6;
-    spc_finish(t + 5);                             /* RET */
+    body_09C7(t);
 }
 
 /* ---- $23D7 and $23DD: two more table entries. $23DD asks $118F what kind
@@ -4677,6 +4672,284 @@ static void spc_23F6(void) {
     spc_at(t + 6);  spc_call(0x13C6);                        t += 8;
     spc_at(t + 3);
     spc_jump(0x2255);
+}
+
+/* ---- $2335-$23C8: eight table entries of one kind. Each puts a slot
+ *      number in X and a value in A and calls one of three workers --
+ *      $13F5, $13D5 or $13EA -- and then goes on to $2255. The ones that
+ *      use $13D5 leave a pointer at $20/$21 first; those four pointers
+ *      ($F21A, $F21D, $F420, $F422) are into the ROM-side tables. ---- */
+static unsigned call_xa(unsigned t, uint8_t x, uint8_t a, uint16_t fn) {
+    Spc *spc = spc_cpu();
+    spc->x = x;  set_nz(x);                                  t += 2;
+    spc->a = a;  set_nz(a);                                  t += 2;
+    spc_at(t + 6);  spc_call(fn);                            t += 8;
+    return t;
+}
+
+static unsigned call_ptr(unsigned t, uint8_t x, uint8_t a, uint8_t lo, uint8_t hi) {
+    Spc *spc = spc_cpu();
+    spc->x = x;  set_nz(x);                                  t += 2;
+    spc->a = a;  set_nz(a);                                  t += 2;
+    spc_read8(dp(0x20));  spc_write8(dp(0x20), lo);          t += 5;
+    spc_read8(dp(0x21));  spc_write8(dp(0x21), hi);          t += 5;
+    spc_at(t + 6);  spc_call(0x13D5);                        t += 8;
+    return t;
+}
+
+static void go_2255(unsigned t) {
+    spc_at(t + 3);
+    spc_jump(0x2255);
+}
+
+static void spc_2335(void) { go_2255(call_xa(0, 0x08, 0xFA, 0x13F5)); }
+static void spc_233F(void) { go_2255(call_xa(0, 0x08, 0x01, 0x13F5)); }
+
+static void spc_2349(void) {
+    unsigned t = 0;
+    t = call_ptr(t, 0x04, 0x01, 0x1A, 0xF2);
+    t = call_ptr(t, 0x02, 0x02, 0x1D, 0xF2);
+    t = call_ptr(t, 0x06, 0x01, 0x20, 0xF4);
+    t = call_ptr(t, 0x0A, 0x01, 0x22, 0xF4);
+    go_2255(t);
+}
+
+static void spc_2380(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    static const uint8_t slots[] = { 0x02, 0x04, 0x06, 0x0A };
+    for (unsigned i = 0; i < sizeof slots / sizeof *slots; i++) {
+        spc->x = slots[i];  set_nz(slots[i]);                t += 2;
+        spc_at(t + 6);  spc_call(0x13EA);                    t += 8;
+    }
+    go_2255(t);
+}
+
+/* $2397: what kind of tick is it -- nothing, a fresh one for $1260, or kind
+ * four, which silences slots $0A and $0C through $13F5. */
+static void spc_2397(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc_at(t + 6);  spc_call(0x118F);                        t += 8;
+    cmp_a(0x00);                                             t += 2;
+    if (spc->z) {
+        spc_at(t + 4 + 3);                         /* BEQ $23A3, JMP $1260 */
+        spc_jump(0x1260);
+        return;
+    }
+    t += 2;
+    cmp_a(0x04);                                             t += 2;
+    if (spc->z) {                                  /* BEQ $23A6 */
+        t += 4;
+        t = call_xa(t, 0x0A, 0xC8, 0x13F5);
+        spc->x = 0x0C;  set_nz(0x0C);                        t += 2;
+        spc->a = 0xC8;  set_nz(0xC8);                        t += 2;
+        spc_at(t + 3);
+        spc_jump(0x13F5);                          /* a jump, so its RET is ours */
+        return;
+    }
+    spc_finish(t + 2 + 5);                         /* RET */
+}
+
+static void spc_23A6(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = call_xa(0, 0x0A, 0xC8, 0x13F5);
+    spc->x = 0x0C;  set_nz(0x0C);                            t += 2;
+    spc->a = 0xC8;  set_nz(0xC8);                            t += 2;
+    spc_at(t + 3);
+    spc_jump(0x13F5);
+}
+
+static void spc_23B4(void) {
+    unsigned t = 0;
+    spc_at(t + 6);  spc_call(0x23CB);                        t += 8;
+    go_2255(t);
+}
+
+static void spc_23BA(void) {
+    unsigned t = 0;
+    t = call_xa(t, 0x0A, 0x00, 0x13F5);
+    t = call_xa(t, 0x0C, 0x00, 0x13F5);
+    go_2255(t);
+}
+
+/* ---- Three more families of the same three-instruction shape as the
+ *      ninety-seven at $12A0: a value in A, another in Y, and then a jump.
+ *      Seventeen go to $0F09 (start a voice on a command stream) and three
+ *      to $105B (remember a stream's address). Found the same way, by the
+ *      pattern, and served by one routine each. ---- */
+static void spc_to_0F09(void) {
+    Spc *spc = spc_cpu();
+    uint16_t at = spc->pc;
+    spc->a = spc_read8((uint16_t)(at + 1));  set_nz(spc->a);
+    spc->y = spc_read8((uint16_t)(at + 3));  set_nz(spc->y);
+    spc_at(2 + 2 + 3);
+    spc_jump(0x0F09);
+}
+
+static void spc_to_105B(void) {
+    Spc *spc = spc_cpu();
+    uint16_t at = spc->pc;
+    spc->a = spc_read8((uint16_t)(at + 1));  set_nz(spc->a);
+    spc->y = spc_read8((uint16_t)(at + 3));  set_nz(spc->y);
+    spc_at(2 + 2 + 3);
+    spc_jump(0x105B);
+}
+
+/* ---- $09C7 and $13DF: the very same five instructions, kept twice at two
+ *      addresses -- the pitch to $B1+X and $02C1+X, and $02B1+X cleared.
+ *      $09C7 is also where the chip enters $09BB's routine from elsewhere,
+ *      which is why it needed an entry of its own. ---- */
+static void body_09C7(unsigned t) {
+    Spc *spc = spc_cpu();
+    {   uint16_t at = dp((uint8_t)(0xB1 + spc->x));
+        spc_read8(at);  spc_write8(at, spc->a);  }           t += 5;
+    {   uint16_t at = (uint16_t)(0x02C1 + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }           t += 6;
+    spc->a = 0x00;  set_nz(0x00);                            t += 2;
+    {   uint16_t at = (uint16_t)(0x02B1 + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }           t += 6;
+    spc_finish(t + 5);                             /* RET */
+}
+static void spc_09C7(void) { body_09C7(0); }
+static void spc_13DF(void) { body_09C7(0); }
+
+/* ---- Four one-liners: put A away and come back. ---- */
+static void spc_0B30(void) {
+    Spc *spc = spc_cpu();
+    spc_read8(dp(0x5F));  spc_write8(dp(0x5F), spc->a);
+    spc_finish(4 + 5);
+}
+
+static void spc_0A13(void) {
+    Spc *spc = spc_cpu();
+    uint16_t at = (uint16_t)(0x02F0 + spc->x);
+    spc_read8(at);  spc_write8(at, spc->a);
+    spc_finish(6 + 5);
+}
+
+/* $20D6 has no RET of its own: it sets $04B2 and walks straight into the
+ * message entry at $20DB. Reading a RET into it was this batch's one real
+ * mistake -- four scenarios stayed identical and only animation moved, from
+ * sample 1297797, because $20D6 runs just once and late. */
+static void spc_20D6(void) {
+    Spc *spc = spc_cpu();
+    spc->a = 0x04;  set_nz(0x04);
+    spc_read8(0x04B2);  spc_write8(0x04B2, spc->a);
+    spc_at(2 + 5);
+    spc_jump(0x20DB);
+}
+
+/* ---- $108F: the $E0 command of the reader. The voice's bit leaves $49,
+ *      $47 is cleared, and $093E is given the byte that came with it. ---- */
+static void spc_108F(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc_push8(spc->x);                                       t += 4;
+    spc_push8(spc->a);                                       t += 4;
+    spc->a = spc_read8(dp(0x49));  set_nz(spc->a);           t += 3;
+    spc->a &= spc_read8(0x04D6);  set_nz(spc->a);            t += 4;
+    spc_read8(dp(0x49));  spc_write8(dp(0x49), spc->a);      t += 4;
+    spc->a = spc_read8(0x04DF);  set_nz(spc->a);             t += 4;
+    spc->x = spc->a;  set_nz(spc->x);                        t += 2;
+    spc->a = spc_pop8();                           /* POP sets no flags */ t += 4;
+    spc_read8(dp(0x47));  spc_write8(dp(0x47), 0x00);        t += 5;
+    spc_at(t + 6);  spc_call(0x093E);                        t += 8;
+    spc->x = spc_pop8();                                     t += 4;
+    spc_finish(t + 5);                             /* RET */
+}
+
+/* ---- $13BD: keep the tempo at $0493 and clear the word at $52. ---- */
+static void spc_13BD(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc->y = spc->a;  set_nz(spc->y);                        t += 2;
+    spc->a = spc_read8(dp(0x53));  set_nz(spc->a);           t += 3;
+    spc_read8(0x0493);  spc_write8(0x0493, spc->a);          t += 5;
+    spc_at(t + 3);
+    spc_jump(0x09F9);
+}
+
+/* ---- $231F and $2327: two entries that ask $076C for a sound and go on
+ *      to $2255. ---- */
+static void sound_2255(uint8_t which) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc->a = which;  set_nz(which);                          t += 2;
+    spc_at(t + 6);  spc_call(0x076C);                        t += 8;
+    go_2255(t);
+}
+static void spc_231F(void) { sound_2255(0x1C); }
+static void spc_2327(void) { sound_2255(0x1B); }
+
+/* ---- $222E: three slots set through $13F5, then on to $0F09 by way of the
+ *      entry at $2243. ---- */
+static void spc_222E(void) {
+    unsigned t = 0;
+    t = call_xa(t, 0x02, 0x5A, 0x13F5);
+    t = call_xa(t, 0x04, 0x82, 0x13F5);
+    t = call_xa(t, 0x06, 0x32, 0x13F5);
+    spc_at(t);
+    spc_jump(0x2243);                              /* walks straight in */
+}
+
+/* ---- $21BB: start a voice on the stream at $21C9 and then remember the
+ *      one at $6AFE. ---- */
+static void spc_21BB(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc->a = 0xC9;  set_nz(0xC9);                            t += 2;
+    spc->y = 0x21;  set_nz(0x21);                            t += 2;
+    spc_at(t + 6);  spc_call(0x0F09);                        t += 8;
+    spc->a = 0xFE;  set_nz(0xFE);                            t += 2;
+    spc->y = 0x6A;  set_nz(0x6A);                            t += 2;
+    spc_at(t + 3);
+    spc_jump(0x105B);
+}
+
+/* ---- $2271 and $22B0: the last two. Both clear $47 and the low bit of $49
+ *      and then set a row of slots -- $093E for the first, $13F1 for three
+ *      more, and then two that take a pointer at $20/$21. The two differ
+ *      only in the values they hand over: $2271 brings a voice up, $22B0
+ *      puts it back to nothing. ---- */
+static void spc_2271(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc_read8(dp(0x47));  spc_write8(dp(0x47), 0x00);        t += 5;
+    {   uint16_t at = dp(0x49);
+        spc_write8(at, (uint8_t)(spc_read8(at) & 0xFE));  }   t += 5;
+    t = call_xa(t, 0x00, 0x11, 0x093E);
+    t = call_xa(t, 0x00, 0x22, 0x13F1);
+    t = call_xa(t, 0x0A, 0x22, 0x13F1);
+    t = call_xa(t, 0x02, 0xFB, 0x13F1);
+    spc->x = 0x04;  set_nz(0x04);                            t += 2;
+    spc->a = 0x01;  set_nz(0x01);                            t += 2;
+    spc_read8(dp(0x20));  spc_write8(dp(0x20), 0x06);        t += 5;
+    spc_read8(dp(0x21));  spc_write8(dp(0x21), 0x03);        t += 5;
+    spc_at(t + 6);  spc_call(0x1403);                        t += 8;
+    spc->x = 0x06;  set_nz(0x06);                            t += 2;
+    spc->a = 0x01;  set_nz(0x01);                            t += 2;
+    spc_read8(dp(0x20));  spc_write8(dp(0x20), 0x06);        t += 5;
+    spc_read8(dp(0x21));  spc_write8(dp(0x21), 0x03);        t += 5;
+    spc_at(t + 6);  spc_call(0x1408);                        t += 8;
+    go_2255(t);
+}
+
+static void spc_22B0(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc_read8(dp(0x47));  spc_write8(dp(0x47), 0x00);        t += 5;
+    {   uint16_t at = dp(0x49);
+        spc_write8(at, (uint8_t)(spc_read8(at) & 0xFE));  }   t += 5;
+    t = call_xa(t, 0x00, 0x02, 0x093E);
+    t = call_xa(t, 0x00, 0x00, 0x13F1);
+    t = call_xa(t, 0x02, 0x00, 0x13F1);
+    t = call_xa(t, 0x0A, 0x00, 0x13F1);
+    spc->x = 0x04;  set_nz(0x04);                            t += 2;
+    spc_at(t + 6);  spc_call(0x141D);                        t += 8;
+    spc->x = 0x06;  set_nz(0x06);                            t += 2;
+    spc_at(t + 6);  spc_call(0x141D);                        t += 8;
+    go_2255(t);
 }
 
 void spc_funcs_register_all(void) {
@@ -4757,6 +5030,41 @@ void spc_funcs_register_all(void) {
     }
     spc_func_register(0x0A6A, spc_0A6A);
     spc_func_register(0x101C, spc_101C);
+    {   /* the other families of the same shape; see spc_to_0F09 */
+        static const uint16_t to0F09[] = {
+            0x143E, 0x1741, 0x17A0, 0x193D, 0x19A6, 0x1B1B, 0x1B36, 0x1B4A,
+            0x1B67, 0x1B6E, 0x1B75, 0x1BA4, 0x1BAB, 0x1BCC, 0x1BD3, 0x2212,
+            0x2243,
+        };
+        static const uint16_t to105B[] = {
+            0x17F6, 0x2191, 0x21C2,
+        };
+        for (unsigned i = 0; i < sizeof to0F09 / sizeof *to0F09; i++)
+            spc_func_register_part(0x0F09, to0F09[i], spc_to_0F09);
+        for (unsigned i = 0; i < sizeof to105B / sizeof *to105B; i++)
+            spc_func_register_part(0x105B, to105B[i], spc_to_105B);
+    }
+    spc_func_register(0x2271, spc_2271);
+    spc_func_register(0x22B0, spc_22B0);
+    spc_func_register(0x09C7, spc_09C7);
+    spc_func_register(0x13DF, spc_13DF);
+    spc_func_register(0x0B30, spc_0B30);
+    spc_func_register(0x0A13, spc_0A13);
+    spc_func_register(0x20D6, spc_20D6);
+    spc_func_register(0x108F, spc_108F);
+    spc_func_register(0x13BD, spc_13BD);
+    spc_func_register(0x231F, spc_231F);
+    spc_func_register(0x2327, spc_2327);
+    spc_func_register(0x222E, spc_222E);
+    spc_func_register(0x21BB, spc_21BB);
+    spc_func_register(0x2335, spc_2335);
+    spc_func_register(0x233F, spc_233F);
+    spc_func_register(0x2349, spc_2349);
+    spc_func_register(0x2380, spc_2380);
+    spc_func_register(0x2397, spc_2397);
+    spc_func_register(0x23A6, spc_23A6);
+    spc_func_register(0x23B4, spc_23B4);
+    spc_func_register(0x23BA, spc_23BA);
     spc_func_register(0x09BB, spc_09BB);
     spc_func_register(0x09E2, spc_09E2);
     spc_func_register(0x09E7, spc_09E7);
