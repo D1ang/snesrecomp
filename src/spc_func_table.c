@@ -247,6 +247,29 @@ static void spend_report(void) {
 static unsigned long *s_left;
 static const char *s_leftPath;
 
+/* SNESRECOMP_SPC_SPAN: the smallest and largest number of cycles each
+ * address has cost, counted rather than looked up. The hook is called for
+ * every instruction the chip runs, whether or not anything is registered
+ * there, so two consecutive calls bracket one instruction exactly. That
+ * matters for a branch, which costs two cycles when it falls through and
+ * four when it is taken: a measurement that keeps only the last figure
+ * reports whichever path happened to run last, and a translated branch
+ * built on that figure is wrong down one of its two ways. */
+static unsigned short *s_span_lo, *s_span_hi;
+static const char *s_spanPath;
+static uint16_t s_span_prev;
+static unsigned long s_span_tick;
+static int s_span_have;
+
+static void span_report(void) {
+    if (!s_span_lo || !s_spanPath) return;
+    FILE *f = fopen(s_spanPath, "w");
+    if (!f) return;
+    for (int i = 0; i < 0x10000; i++)
+        if (s_span_hi[i]) fprintf(f, "%04X %u %u\n", i, s_span_lo[i], s_span_hi[i]);
+    fclose(f);
+}
+
 static void left_report(void) {
     if (!s_left || !s_leftPath) return;
     FILE *f = fopen(s_leftPath, "w");
@@ -270,6 +293,27 @@ static bool hook(Spc *spc) {
                 if (s_left) { s_leftPath = p; atexit(left_report); }
             }
         }
+    }
+    {   static int tried;
+        if (!tried) {
+            const char *p = getenv("SNESRECOMP_SPC_SPAN");
+            tried = 1;
+            if (p && *p) {
+                s_span_lo = calloc(0x10000, sizeof *s_span_lo);
+                s_span_hi = calloc(0x10000, sizeof *s_span_hi);
+                if (s_span_lo && s_span_hi) { s_spanPath = p; atexit(span_report); }
+            }
+        }
+        if (s_span_lo && s_span_have) {
+            unsigned long cost = g_spc_tick_count - s_span_tick;
+            if (cost > 0 && cost < 0x10000) {
+                if (!s_span_hi[s_span_prev] || cost < s_span_lo[s_span_prev])
+                    s_span_lo[s_span_prev] = (unsigned short)cost;
+                if (cost > s_span_hi[s_span_prev])
+                    s_span_hi[s_span_prev] = (unsigned short)cost;
+            }
+        }
+        if (s_span_lo) { s_span_prev = spc->pc; s_span_tick = g_spc_tick_count; s_span_have = 1; }
     }
     spc_func_t fn = lookup(spc->pc);
     if (!fn) {

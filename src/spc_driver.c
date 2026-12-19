@@ -3380,6 +3380,86 @@ static void spc_060C_again(void) {
     }
 }
 
+/* ---- $0EB2-$0ED0: the upload handshake, and the loop the chip has been
+ *      spending nearly all of its remaining time in. The main processor
+ *      puts a byte in port 1 and a sequence number in port 0; the driver
+ *      takes the byte to [$14]+Y and writes the number straight back to
+ *      port 0 to say it has it. $0EC7 carries the destination into its next
+ *      page when Y wraps.
+ *
+ *      This is the handshake itself, so it is the most boundary-sensitive
+ *      code in the driver -- it is the shape of routine that, run nested
+ *      inside one chip instruction, once spun until the disk filled. It is
+ *      translated like the tick loop: an entry at every instruction, and
+ *      every port touched on the cycle the chip touches it. The absolute
+ *      reads land on cycle 3 of their four, and the write to port 0 reads
+ *      its destination on 3 and writes on 4 of its five, because that is
+ *      what spc.c does. Each cost was measured with SNESRECOMP_SPC_SPAN,
+ *      and for $0EBA and $0EC5 both ways round were seen: two cycles
+ *      falling through, four when taken. ---- */
+static void spc_0EB2_upload(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x0EB2:                                   /* MOV Y,!$00F4 */
+        spc_at(3);
+        spc->y = spc_read8(0x00F4);  set_nz(spc->y);
+        spc_at(4);  spc_jump(0x0EB5);  return;
+    case 0x0EB5:                                   /* BNE $0EB2 */
+        if (!spc->z) { spc_at(4);  spc_jump(0x0EB2); }
+        else         { spc_at(2);  spc_jump(0x0EB7); }
+        return;
+    case 0x0EB7:                                   /* CMP Y,!$00F4 */
+        spc_at(3);
+        cmp_y(spc_read8(0x00F4));
+        spc_at(4);  spc_jump(0x0EBA);  return;
+    case 0x0EBA:                                   /* BNE $0ECB */
+        if (!spc->z) { spc_at(4);  spc_jump(0x0ECB); }
+        else         { spc_at(2);  spc_jump(0x0EBC); }
+        return;
+    case 0x0EBC:                                   /* MOV A,!$00F5 -- the byte */
+        spc_at(3);
+        spc->a = spc_read8(0x00F5);  set_nz(spc->a);
+        spc_at(4);  spc_jump(0x0EBF);  return;
+    case 0x0EBF:                                   /* MOV !$00F4,Y -- got it */
+        store_abs(0x00F4, spc->y);
+        spc_at(5);  spc_jump(0x0EC2);  return;
+    case 0x0EC2: {                                 /* MOV [$14]+Y,A */
+        spc_at(2);                                 /* opcode and pointer */
+        uint16_t at = (uint16_t)(read_dp16(0x14) + spc->y);
+        spc_at(5);                                 /* the chip idles once */
+        spc_read8(at);
+        spc_write8(at, spc->a);
+        spc_at(7);  spc_jump(0x0EC4);  return; }
+    case 0x0EC4:                                   /* INC Y */
+        spc->y = (uint8_t)(spc->y + 1);  set_nz(spc->y);
+        spc_at(2);  spc_jump(0x0EC5);  return;
+    case 0x0EC5:                                   /* BNE $0EB7 */
+        if (!spc->z) { spc_at(4);  spc_jump(0x0EB7); }
+        else         { spc_at(2);  spc_jump(0x0EC7); }
+        return;
+    case 0x0EC7: {                                 /* INC $15 -- next page */
+        uint16_t at = dp(0x15);
+        uint8_t v = (uint8_t)(spc_read8(at) + 1);
+        spc_write8(at, v);  set_nz(v);
+        spc_at(4);  spc_jump(0x0EC9);  return; }
+    case 0x0EC9:                                   /* BRA $0EB7 */
+        spc_at(4);  spc_jump(0x0EB7);  return;
+    case 0x0ECB:                                   /* BPL $0EB7 */
+        if (!spc->n) { spc_at(4);  spc_jump(0x0EB7); }
+        else         { spc_at(2);  spc_jump(0x0ECD); }
+        return;
+    case 0x0ECD:                                   /* CMP Y,!$00F4 */
+        spc_at(3);
+        cmp_y(spc_read8(0x00F4));
+        spc_at(4);  spc_jump(0x0ED0);  return;
+    case 0x0ED0:                                   /* BPL $0EB7 */
+        if (!spc->n) { spc_at(4);  spc_jump(0x0EB7); }
+        else         { spc_at(2);  spc_jump(0x0ED2); }
+        return;
+    default: return;
+    }
+}
+
 void spc_funcs_register_all(void) {
     spc_func_register(0x13EE, spc_13EE);
     spc_func_register(0x13F1, spc_13F1);
@@ -3438,10 +3518,12 @@ void spc_funcs_register_all(void) {
     spc_func_register(0x0CB5, spc_0CB5);
     spc_func_register(0x076C, spc_076C);
     spc_func_register(0x0500, spc_0500);
-    /* ---- the tick loop. Every instruction boundary is an entry, because
-     *      in this loop the boundaries carry the timing; the block comment
-     *      above spc_0544_tick has the measurement. The first address of
-     *      each row is the block's name, the rest are its other entries. ---- */
+    /* ---- the blocks translated an instruction at a turn: the tick loop,
+     *      and the upload handshake at $0EB2. Every instruction boundary is
+     *      an entry, because in these the boundaries carry the timing; the
+     *      block comment above spc_0544_tick has the measurement. The first
+     *      address of each row is the block's name, the rest are its other
+     *      entries. ---- */
     {
         static const uint16_t tick[]    = { 0x0544, 0x0541, 0x0546, 0x0548, 0 };
         static const uint16_t mixer[]   = { 0x054A, 0x054C, 0x054E, 0x0550, 0x0553,
@@ -3465,13 +3547,16 @@ void spc_funcs_register_all(void) {
                                             0x0601, 0x0603, 0x0606, 0x0607, 0x0608,
                                             0x060A, 0 };
         static const uint16_t again[]   = { 0x060C, 0x060F, 0 };
+        static const uint16_t upload[]  = { 0x0EB2, 0x0EB5, 0x0EB7, 0x0EBA, 0x0EBC,
+                                            0x0EBF, 0x0EC2, 0x0EC4, 0x0EC5, 0x0EC7,
+                                            0x0EC9, 0x0ECB, 0x0ECD, 0x0ED0, 0 };
         static const struct { const uint16_t *at; spc_func_t fn; } blocks[] = {
             { tick,    spc_0544_tick   }, { mixer,   spc_054A_mixer  },
             { stir,    spc_0568_stir   }, { beat,    spc_0577_beat   },
             { voices,  spc_0594_voices }, { voices2, spc_05B9_voices },
             { third,   spc_05D2_third  }, { tempo,   spc_05E1_tempo  },
             { idle,    spc_05EC_idle   }, { steps,   spc_05F6_steps  },
-            { again,   spc_060C_again  },
+            { again,   spc_060C_again  }, { upload,  spc_0EB2_upload },
         };
         for (unsigned b = 0; b < sizeof blocks / sizeof *blocks; b++) {
             const uint16_t *at = blocks[b].at;
