@@ -88,6 +88,13 @@ option(SNESRECOMP_EMULATED_APU "Build the sound chip's shell from the vendored t
 option(SNESRECOMP_EMULATED_CART "Build the mapper for every cartridge type" ON)
 
 # --- LakeSnes hardware backend (static lib) ---
+# Six of LakeSnes's files are kept in ext/lakesnes-local rather than taken
+# from the submodule: they are the ones we changed, and this project's own
+# code needs those changes -- g_spc_tick_count is defined and counted in
+# apu.c and spc.c, and g_dma_atomic is honoured in dma.c. A commit in the
+# submodule is no use for that: its remote belongs to somebody else, so a
+# pointer to such a commit cannot be resolved by anyone who clones this.
+# See ext/lakesnes-local/PROVENANCE.md.
 # We compile all of LakeSnes's snes/ directory. The CPU and input modules
 # are included for completeness (DMA/etc. reference them), but in a recomp
 # project the CPU is replaced by native recompiled code.
@@ -100,7 +107,7 @@ else()
 endif()
 
 if(SNESRECOMP_EMULATED_DMA)
-    set(LAKESNES_DMA_SRC ${LAKESNES_DIR}/dma.c)
+    set(LAKESNES_DMA_SRC ${CMAKE_CURRENT_SOURCE_DIR}/ext/lakesnes-local/dma.c)
 else()
     set(LAKESNES_DMA_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/dma_native.c)
 endif()
@@ -112,19 +119,19 @@ else()
 endif()
 
 if(SNESRECOMP_EMULATED_PPU)
-    set(LAKESNES_PPU_SRC ${LAKESNES_DIR}/ppu.c)
+    set(LAKESNES_PPU_SRC ${CMAKE_CURRENT_SOURCE_DIR}/ext/lakesnes-local/ppu.c)
 else()
     set(LAKESNES_PPU_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/ppu_native.c)
 endif()
 
 if(SNESRECOMP_EMULATED_DSP)
-    set(LAKESNES_DSP_SRC ${LAKESNES_DIR}/dsp.c)
+    set(LAKESNES_DSP_SRC ${CMAKE_CURRENT_SOURCE_DIR}/ext/lakesnes-local/dsp.c)
 else()
     set(LAKESNES_DSP_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp_native.c)
 endif()
 
 if(SNESRECOMP_EMULATED_MACHINE)
-    set(LAKESNES_MACHINE_SRC ${LAKESNES_DIR}/snes.c)
+    set(LAKESNES_MACHINE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/ext/lakesnes-local/snes.c)
 else()
     set(LAKESNES_MACHINE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/machine_native.c)
 endif()
@@ -136,7 +143,7 @@ else()
 endif()
 
 if(SNESRECOMP_EMULATED_APU)
-    set(LAKESNES_APU_SRC ${LAKESNES_DIR}/apu.c)
+    set(LAKESNES_APU_SRC ${CMAKE_CURRENT_SOURCE_DIR}/ext/lakesnes-local/apu.c)
 else()
     set(LAKESNES_APU_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/apu_native.c)
 endif()
@@ -158,7 +165,7 @@ add_library(lakesnes_hw STATIC
     ${LAKESNES_INPUT_SRC}
     ${LAKESNES_PPU_SRC}
     ${LAKESNES_MACHINE_SRC}
-    ${LAKESNES_DIR}/spc.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ext/lakesnes-local/spc.c
     ${LAKESNES_STATE_SRC}
 )
 target_include_directories(lakesnes_hw PUBLIC ${LAKESNES_DIR})
