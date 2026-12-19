@@ -237,10 +237,45 @@ static void spend_report(void) {
     fclose(f);
 }
 
+/* SNESRECOMP_SPC_LEFT: every address the chip still runs itself, and how
+ * often. This sits in the hook rather than in spc.c because the hook is
+ * where the miss happens -- it returns false and the chip interprets -- and
+ * because a diagnostic in the vendored file does not survive the next
+ * revert of it. It is how the count of what is left is kept honest: the
+ * number of translated call targets says nothing, since the loop the driver
+ * spends its life in is not called by anything. */
+static unsigned long *s_left;
+static const char *s_leftPath;
+
+static void left_report(void) {
+    if (!s_left || !s_leftPath) return;
+    FILE *f = fopen(s_leftPath, "w");
+    if (!f) return;
+    unsigned long total = 0;
+    int n = 0;
+    for (int i = 0; i < 0x10000; i++)
+        if (s_left[i]) { fprintf(f, "%04X %lu\n", i, s_left[i]); total += s_left[i]; n++; }
+    fprintf(f, "# %d adressen, %lu instructies door de chip zelf\n", n, total);
+    fclose(f);
+}
+
 static bool hook(Spc *spc) {
     s_spc = spc;
+    {   static int tried;
+        if (!tried) {
+            const char *p = getenv("SNESRECOMP_SPC_LEFT");
+            tried = 1;
+            if (p && *p) {
+                s_left = calloc(0x10000, sizeof *s_left);
+                if (s_left) { s_leftPath = p; atexit(left_report); }
+            }
+        }
+    }
     spc_func_t fn = lookup(spc->pc);
-    if (!fn) return false;
+    if (!fn) {
+        if (s_left) s_left[spc->pc]++;
+        return false;
+    }
     {
         static int tried;
         if (!tried) {

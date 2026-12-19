@@ -2942,18 +2942,6 @@ static void spc_0500(void) {
  *      whole round of voices is skipped and only $07CD is asked what the
  *      main processor wants; otherwise Y is set to ten and the mixer's
  *      registers are written. ---- */
-static void spc_0544(void) {
-    Spc *spc = spc_cpu();
-    spc->a = spc_read8(dp(0x1B));  set_nz(spc->a);
-    if (spc->a != 0) {                             /* BNE $0541 -> JMP $05EC */
-        spc_at(3 + 4 + 3);
-        spc_jump(0x05EC);
-        return;
-    }
-    spc->y = 0x0A;  set_nz(0x0A);
-    spc_at(3 + 2 + 2);
-    spc_jump(0x054A);
-}
 
 /* ---- $054A: ten of the mixer's registers, written from the two tables at
  *      $0E65 and $0E6F -- the first says which register, the second where
@@ -2962,81 +2950,11 @@ static void spc_0544(void) {
  *      with $4D and its top bit is clear, which is how a song fades in.
  *      Both writes go on the cycle the chip makes them, because the mixer
  *      reads them on its own clock. ---- */
-static void spc_054A(void) {
-    Spc *spc = spc_cpu();
-    unsigned t = 0;
-    for (;;) {
-        bool skip = false, write = false;
-        cmp_y(0x05);                                         t += 2;
-        if (spc->z) {
-            t += 4;                                          /* BEQ $0555 */
-        } else if (spc->c) {
-            t += 2 + 4;                                      /* BCS $0558 */
-            write = true;
-        } else {
-            t += 2 + 2;
-            {   uint8_t dst = spc_read8(dp(0x4C));           /* CMP $4C,$4D */
-                uint8_t src = spc_read8(dp(0x4D));
-                int r = dst + (uint8_t)(src ^ 0xff) + 1;
-                spc->c = r > 0xff;
-                set_nz((uint8_t)r);             }            t += 6;
-            if (!spc->z) { t += 4; skip = true; }            /* BNE $0566 */
-            else          { t += 2; }
-        }
-        if (!write && !skip) {                               /* $0555 */
-            if ((spc_read8(dp(0x4C)) & 0x80) != 0) { t += 7; skip = true; }
-            else                                   { t += 5; }
-        }
-        if (!skip) {                                         /* $0558 */
-            spc->a = spc_read8((uint16_t)(0x0E65 + spc->y));
-            set_nz(spc->a);                                  t += 5;
-            spc_at(t + 3);  spc_read8(0x00F2);
-            spc_write8(0x00F2, spc->a);                      t += 5;
-            spc->a = spc_read8((uint16_t)(0x0E6F + spc->y));
-            set_nz(spc->a);                                  t += 5;
-            spc->x = spc->a;  set_nz(spc->x);                t += 2;
-            spc->a = spc_read8(dp(spc->x));                  /* MOV A,(X) */
-            set_nz(spc->a);                                  t += 3;
-            spc_at(t + 3);  spc_read8(0x00F3);
-            spc_write8(0x00F3, spc->a);                      t += 5;
-        }
-        spc->y = (uint8_t)(spc->y - 1);            /* DBNZ Y sets no flags */
-        if (spc->y != 0) { t += 6; continue; }
-        t += 4;
-        break;
-    }
-    spc_at(t);
-    spc_jump(0x0568);
-}
 
 /* ---- $0568: stir the two bytes at $18 and $19. They are the driver's
  *      source of chance -- the gnats and the animation lean on it -- and
  *      the stirring is the oldest trick there is: exclusive-or the two,
  *      shift twice, flip the carry and rotate it back through both. ---- */
-static void spc_0568(void) {
-    Spc *spc = spc_cpu();
-    spc_write8(dp(0x45), spc->y);
-    spc_write8(dp(0x46), spc->y);
-    spc->a = spc_read8(dp(0x18));   set_nz(spc->a);
-    spc->a ^= spc_read8(dp(0x19));  set_nz(spc->a);
-    for (int i = 0; i < 2; i++) {                            /* LSR A twice */
-        spc->c = (spc->a & 1) != 0;
-        spc->a >>= 1;
-        set_nz(spc->a);
-    }
-    spc->c = !spc->c;                                        /* NOTC */
-    for (int i = 0; i < 2; i++) {                            /* ROR $18, $19 */
-        uint16_t at = dp((uint8_t)(0x18 + i));
-        uint8_t v = spc_read8(at);
-        bool carry = (v & 1) != 0;
-        v = (uint8_t)((v >> 1) | (spc->c ? 0x80 : 0));
-        spc->c = carry;
-        spc_write8(at, v);
-        set_nz(v);
-    }
-    spc_at(4 + 4 + 3 + 3 + 2 + 2 + 3 + 4 + 4);               /* 29 */
-    spc_jump(0x0577);
-}
 
 /* ---- $0577: wait for the timer. This is the driver's heartbeat and by
  *      far the busiest thing it does -- seven million turns of it over the
@@ -3047,20 +2965,420 @@ static void spc_0568(void) {
  *      chip's own: every read spends a cycle, and the timer advances on
  *      those same cycles. A wait on the other processor could not be
  *      written this way -- see the boundary rule. ---- */
-static void spc_0577(void) {
+
+
+/* ---- The tick loop, $0541-$060F.
+ *
+ *      This is where the driver spends its life, and it is translated
+ *      differently from everything above it: one function a block, entered
+ *      on the chip's own pc, running a single instruction and handing the
+ *      turn back at the next boundary. It reads as a whole, but it keeps
+ *      the chip's boundaries -- and in this loop the boundaries carry
+ *      timing. Collapsing even two instructions into one turn moves the
+ *      sound by about fourteen cycles. That was measured three ways, and
+ *      docs/SOUND_DRIVER.md has the figures.
+ *
+ *      For the same reason every CALL in here hands over instead of running
+ *      the callee nested: nested is one turn where the chip had as many as
+ *      the callee has instructions. The return address is an entry of the
+ *      block, so the chip comes back into the switch below.
+ *
+ *      $058A-$0591 is left out on purpose. $0587 jumps over it, and nothing
+ *      in the chip's whole 64 KiB jumps or calls $058A, so it never runs --
+ *      nor does $0612, which only $0591 calls. Leaving an address out is
+ *      safe by construction: the chip interprets what is not registered.
+ *                                                                      ---- */
+
+static void lsr_a(void) {
     Spc *spc = spc_cpu();
-    unsigned t = 0;
-    for (;;) {
-        spc_at(t + 3);
-        spc->y = spc_read8(0x00FD);
-        set_nz(spc->y);                                      t += 4;
-        if (spc->y != 0) { t += 2; break; }                  /* BEQ $0577 */
-        t += 4;
-    }
-    spc_at(t);
-    spc_jump(0x057C);
+    spc->c = (spc->a & 1) != 0;
+    spc->a >>= 1;
+    set_nz(spc->a);
 }
 
+static void ror_dp(uint8_t offset) {
+    Spc *spc = spc_cpu();
+    uint16_t at = dp(offset);
+    uint8_t v = spc_read8(at);
+    bool carry = (v & 1) != 0;
+    v = (uint8_t)((v >> 1) | (spc->c ? 0x80 : 0));
+    spc->c = carry;
+    spc_write8(at, v);
+    set_nz(v);
+}
+
+/* CMP $4C,$4D: the beat counter against the one the song wants. The chip
+ * takes the source byte first and the destination second. */
+static void cmp_dp_dp(uint8_t dst_off, uint8_t src_off) {
+    Spc *spc = spc_cpu();
+    uint8_t dst = spc_read8(dp(dst_off));
+    uint8_t src = spc_read8(dp(src_off));
+    int r = dst + (uint8_t)(src ^ 0xff) + 1;
+    spc->c = r > 0xff;
+    set_nz((uint8_t)r);
+}
+
+/* MOV !a,A stores, but the chip reads the destination first. */
+static void store_abs(uint16_t at, uint8_t val) {
+    spc_at(3);
+    spc_read8(at);
+    spc_write8(at, val);
+}
+
+/* ---- $0541-$0548: the top of the tick. $1B is the flag that says the
+ *      driver should stop; while it is zero the loop runs, and Y is loaded
+ *      with ten, one for each of the mixer registers below. ---- */
+static void spc_0544_tick(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x0541:                                   /* JMP $05EC */
+        spc_at(3);  spc_jump(0x05EC);  return;
+    case 0x0544:                                   /* MOV A,$1B */
+        spc->a = spc_read8(dp(0x1B));  set_nz(spc->a);
+        spc_at(3);  spc_jump(0x0546);  return;
+    case 0x0546:                                   /* BNE $0541 */
+        if (!spc->z) { spc_at(4);  spc_jump(0x0541); }
+        else         { spc_at(2);  spc_jump(0x0548); }
+        return;
+    case 0x0548:                                   /* MOV Y,#$0A */
+        spc->y = 0x0A;  set_nz(0x0A);
+        spc_at(2);  spc_jump(0x054A);  return;
+    default: return;
+    }
+}
+
+/* ---- $054A-$0566: ten turns down the tables at $0E65 and $0E6F, writing
+ *      a DSP register each time -- the address to $00F2 and the value to
+ *      $00F3. Turn five and the turns above it are skipped while the beat
+ *      counter at $4C has not caught up with $4D, which is how a voice is
+ *      held silent. ---- */
+static void spc_054A_mixer(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x054A:                                   /* CMP Y,#$05 */
+        cmp_y(0x05);
+        spc_at(2);  spc_jump(0x054C);  return;
+    case 0x054C:                                   /* BEQ $0555 */
+        if (spc->z) { spc_at(4);  spc_jump(0x0555); }
+        else        { spc_at(2);  spc_jump(0x054E); }
+        return;
+    case 0x054E:                                   /* BCS $0558 */
+        if (spc->c) { spc_at(4);  spc_jump(0x0558); }
+        else        { spc_at(2);  spc_jump(0x0550); }
+        return;
+    case 0x0550:                                   /* CMP $4C,$4D */
+        cmp_dp_dp(0x4C, 0x4D);
+        spc_at(6);  spc_jump(0x0553);  return;
+    case 0x0553:                                   /* BNE $0566 */
+        if (!spc->z) { spc_at(4);  spc_jump(0x0566); }
+        else         { spc_at(2);  spc_jump(0x0555); }
+        return;
+    case 0x0555:                                   /* BBS $4C.7,$0566 */
+        if ((spc_read8(dp(0x4C)) & 0x80) != 0) { spc_at(7);  spc_jump(0x0566); }
+        else                                   { spc_at(5);  spc_jump(0x0558); }
+        return;
+    case 0x0558:                                   /* MOV A,!$0E65+Y */
+        spc->a = spc_read8((uint16_t)(0x0E65 + spc->y));  set_nz(spc->a);
+        spc_at(5);  spc_jump(0x055B);  return;
+    case 0x055B:                                   /* MOV !$00F2,A */
+        store_abs(0x00F2, spc->a);
+        spc_at(5);  spc_jump(0x055E);  return;
+    case 0x055E:                                   /* MOV A,!$0E6F+Y */
+        spc->a = spc_read8((uint16_t)(0x0E6F + spc->y));  set_nz(spc->a);
+        spc_at(5);  spc_jump(0x0561);  return;
+    case 0x0561:                                   /* MOV X,A */
+        spc->x = spc->a;  set_nz(spc->x);
+        spc_at(2);  spc_jump(0x0562);  return;
+    case 0x0562:                                   /* MOV A,(X) */
+        spc->a = spc_read8(dp(spc->x));  set_nz(spc->a);
+        spc_at(3);  spc_jump(0x0563);  return;
+    case 0x0563:                                   /* MOV !$00F3,A */
+        store_abs(0x00F3, spc->a);
+        spc_at(5);  spc_jump(0x0566);  return;
+    case 0x0566:                                   /* DBNZ Y,$054A */
+        spc->y = (uint8_t)(spc->y - 1);            /* DBNZ sets no flags */
+        if (spc->y != 0) { spc_at(6);  spc_jump(0x054A); }
+        else             { spc_at(4);  spc_jump(0x0568); }
+        return;
+    default: return;
+    }
+}
+
+/* ---- $0568-$0575: stir the two bytes at $18 and $19. The driver uses them
+ *      as its source of chance -- which is why $45 and $46 are cleared with
+ *      Y first, whatever Y happened to end on. ---- */
+static void spc_0568_stir(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x0568:                                   /* MOV $45,Y */
+        spc_write8(dp(0x45), spc->y);
+        spc_at(4);  spc_jump(0x056A);  return;
+    case 0x056A:                                   /* MOV $46,Y */
+        spc_write8(dp(0x46), spc->y);
+        spc_at(4);  spc_jump(0x056C);  return;
+    case 0x056C:                                   /* MOV A,$18 */
+        spc->a = spc_read8(dp(0x18));  set_nz(spc->a);
+        spc_at(3);  spc_jump(0x056E);  return;
+    case 0x056E:                                   /* EOR A,$19 */
+        spc->a ^= spc_read8(dp(0x19));  set_nz(spc->a);
+        spc_at(3);  spc_jump(0x0570);  return;
+    case 0x0570:  lsr_a();  spc_at(2);  spc_jump(0x0571);  return;
+    case 0x0571:  lsr_a();  spc_at(2);  spc_jump(0x0572);  return;
+    case 0x0572:                                   /* NOTC */
+        spc->c = !spc->c;
+        spc_at(3);  spc_jump(0x0573);  return;
+    case 0x0573:  ror_dp(0x18);  spc_at(4);  spc_jump(0x0575);  return;
+    case 0x0575:  ror_dp(0x19);  spc_at(4);  spc_jump(0x0577);  return;
+    default: return;
+    }
+}
+
+/* ---- $0577-$0587: wait for timer 0, then spend what it counted. Reading
+ *      $00FD clears the counter, so the loop at $0577 turns until the timer
+ *      has ticked at least once and Y comes back with how many. Y times $20
+ *      goes into the accumulator at $43; when that overflows a byte, the
+ *      tick is a short one and the voices are skipped. ---- */
+static void spc_0577_beat(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x0577:                                   /* MOV Y,!$00FD */
+        spc_at(3);
+        spc->y = spc_read8(0x00FD);  set_nz(spc->y);
+        spc_at(4);  spc_jump(0x057A);  return;
+    case 0x057A:                                   /* BEQ $0577 */
+        if (spc->z) { spc_at(4);  spc_jump(0x0577); }
+        else        { spc_at(2);  spc_jump(0x057C); }
+        return;
+    case 0x057C:                                   /* PUSH Y */
+        spc_push8(spc->y);
+        spc_at(4);  spc_jump(0x057D);  return;
+    case 0x057D:                                   /* MOV A,#$20 */
+        spc->a = 0x20;  set_nz(0x20);
+        spc_at(2);  spc_jump(0x057F);  return;
+    case 0x057F:                                   /* MUL YA */
+        mul_ya();
+        spc_at(9);  spc_jump(0x0580);  return;
+    case 0x0580:                                   /* CLRC */
+        spc->c = false;
+        spc_at(2);  spc_jump(0x0581);  return;
+    case 0x0581:                                   /* ADC A,$43 */
+        adc_a(spc_read8(dp(0x43)));
+        spc_at(3);  spc_jump(0x0583);  return;
+    case 0x0583:                                   /* MOV $43,A */
+        spc_write8(dp(0x43), spc->a);
+        spc_at(4);  spc_jump(0x0585);  return;
+    case 0x0585:                                   /* BCC $05E1 */
+        if (!spc->c) { spc_at(4);  spc_jump(0x05E1); }
+        else         { spc_at(2);  spc_jump(0x0587); }
+        return;
+    case 0x0587:                                   /* JMP $0594 */
+        spc_at(3);  spc_jump(0x0594);  return;
+    default: return;
+    }
+}
+
+/* ---- $0594-$05B6: one round of the voices. $04 says which kind of song is
+ *      playing; one has its own three routines in the $24xx block, anything
+ *      else goes to $10CF below. Either way the three answers come back
+ *      through the port handshake at $063B and land in $04B1..$04B3. ---- */
+static void spc_0594_voices(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x0594:  spc_call_handover(0, 0x1395, 0x0597);  return;
+    case 0x0597:                                   /* MOV A,$04 */
+        spc->a = spc_read8(dp(0x04));  set_nz(spc->a);
+        spc_at(3);  spc_jump(0x0599);  return;
+    case 0x0599:                                   /* CMP A,#$01 */
+        cmp_a(0x01);
+        spc_at(2);  spc_jump(0x059B);  return;
+    case 0x059B:                                   /* BNE $05B9 */
+        if (!spc->z) { spc_at(4);  spc_jump(0x05B9); }
+        else         { spc_at(2);  spc_jump(0x059D); }
+        return;
+    case 0x059D:  spc_call_handover(0, 0x248F, 0x05A0);  return;
+    case 0x05A0:                                   /* MOV X,#$01 */
+        spc->x = 0x01;  set_nz(0x01);
+        spc_at(2);  spc_jump(0x05A2);  return;
+    case 0x05A2:  spc_call_handover(0, 0x063B, 0x05A5);  return;
+    case 0x05A5:                                   /* MOV !$04B1,A */
+        store_abs(0x04B1, spc->a);
+        spc_at(5);  spc_jump(0x05A8);  return;
+    case 0x05A8:  spc_call_handover(0, 0x24A0, 0x05AB);  return;
+    case 0x05AB:                                   /* MOV X,#$02 */
+        spc->x = 0x02;  set_nz(0x02);
+        spc_at(2);  spc_jump(0x05AD);  return;
+    case 0x05AD:  spc_call_handover(0, 0x063B, 0x05B0);  return;
+    case 0x05B0:                                   /* MOV !$04B2,A */
+        store_abs(0x04B2, spc->a);
+        spc_at(5);  spc_jump(0x05B3);  return;
+    case 0x05B3:  spc_call_handover(0, 0x244B, 0x05B6);  return;
+    case 0x05B6:                                   /* JMP $05D2 */
+        spc_at(3);  spc_jump(0x05D2);  return;
+    default: return;
+    }
+}
+
+/* ---- $05B9-$05CF: the same round for every other kind of song. ---- */
+static void spc_05B9_voices(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x05B9:  spc_call_handover(0, 0x10CF, 0x05BC);  return;
+    case 0x05BC:                                   /* MOV X,#$01 */
+        spc->x = 0x01;  set_nz(0x01);
+        spc_at(2);  spc_jump(0x05BE);  return;
+    case 0x05BE:  spc_call_handover(0, 0x063B, 0x05C1);  return;
+    case 0x05C1:                                   /* MOV !$04B1,A */
+        store_abs(0x04B1, spc->a);
+        spc_at(5);  spc_jump(0x05C4);  return;
+    case 0x05C4:  spc_call_handover(0, 0x10E3, 0x05C7);  return;
+    case 0x05C7:                                   /* MOV X,#$02 */
+        spc->x = 0x02;  set_nz(0x02);
+        spc_at(2);  spc_jump(0x05C9);  return;
+    case 0x05C9:  spc_call_handover(0, 0x063B, 0x05CC);  return;
+    case 0x05CC:                                   /* MOV !$04B2,A */
+        store_abs(0x04B2, spc->a);
+        spc_at(5);  spc_jump(0x05CF);  return;
+    case 0x05CF:  spc_call_handover(0, 0x10F7, 0x05D2);  return;
+    default: return;
+    }
+}
+
+/* ---- $05D2-$05DF: the third answer, and then the beat counter at $4C is
+ *      nudged one step closer to $4D. ---- */
+static void spc_05D2_third(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x05D2:                                   /* MOV X,#$03 */
+        spc->x = 0x03;  set_nz(0x03);
+        spc_at(2);  spc_jump(0x05D4);  return;
+    case 0x05D4:  spc_call_handover(0, 0x063B, 0x05D7);  return;
+    case 0x05D7:                                   /* MOV !$04B3,A */
+        store_abs(0x04B3, spc->a);
+        spc_at(5);  spc_jump(0x05DA);  return;
+    case 0x05DA:                                   /* CMP $4C,$4D */
+        cmp_dp_dp(0x4C, 0x4D);
+        spc_at(6);  spc_jump(0x05DD);  return;
+    case 0x05DD:                                   /* BEQ $05E1 */
+        if (spc->z) { spc_at(4);  spc_jump(0x05E1); }
+        else        { spc_at(2);  spc_jump(0x05DF); }
+        return;
+    case 0x05DF: {                                 /* INC $4C */
+        uint16_t at = dp(0x4C);
+        uint8_t v = (uint8_t)(spc_read8(at) + 1);
+        spc_write8(at, v);  set_nz(v);
+        spc_at(4);  spc_jump(0x05E1);  return; }
+    default: return;
+    }
+}
+
+/* ---- $05E1-$05EA: the second accumulator. The timer count pushed back at
+ *      $057C comes off the stack and is spent against $53, the tempo, into
+ *      $51. No overflow means there is still time in this tick, so the
+ *      driver goes on to the step list at $05F6; an overflow sends it to
+ *      $05EC to idle out the rest. ---- */
+static void spc_05E1_tempo(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x05E1:                                   /* MOV A,$53 */
+        spc->a = spc_read8(dp(0x53));  set_nz(spc->a);
+        spc_at(3);  spc_jump(0x05E3);  return;
+    case 0x05E3:                                   /* POP Y */
+        spc->y = spc_pop8();                       /* POP sets no flags */
+        spc_at(4);  spc_jump(0x05E4);  return;
+    case 0x05E4:                                   /* MUL YA */
+        mul_ya();
+        spc_at(9);  spc_jump(0x05E5);  return;
+    case 0x05E5:                                   /* CLRC */
+        spc->c = false;
+        spc_at(2);  spc_jump(0x05E6);  return;
+    case 0x05E6:                                   /* ADC A,$51 */
+        adc_a(spc_read8(dp(0x51)));
+        spc_at(3);  spc_jump(0x05E8);  return;
+    case 0x05E8:                                   /* MOV $51,A */
+        spc_write8(dp(0x51), spc->a);
+        spc_at(4);  spc_jump(0x05EA);  return;
+    case 0x05EA:                                   /* BCC $05F6 */
+        if (!spc->c) { spc_at(4);  spc_jump(0x05F6); }
+        else         { spc_at(2);  spc_jump(0x05EC); }
+        return;
+    default: return;
+    }
+}
+
+/* ---- $05EC-$05F4: nothing left to do this tick. $07CD keeps the hardware
+ *      fed and $063B answers the main processor, then back to the top. ---- */
+static void spc_05EC_idle(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x05EC:  spc_call_handover(0, 0x07CD, 0x05EF);  return;
+    case 0x05EF:                                   /* MOV X,#$00 */
+        spc->x = 0x00;  set_nz(0x00);
+        spc_at(2);  spc_jump(0x05F1);  return;
+    case 0x05F1:  spc_call_handover(0, 0x063B, 0x05F4);  return;
+    case 0x05F4:                                   /* BRA $060F */
+        spc_at(4);  spc_jump(0x060F);  return;
+    default: return;
+    }
+}
+
+/* ---- $05F6-$060A: the step list. $47 is walked as a single moving bit,
+ *      eight turns, and every turn whose byte in $31+X is set calls $0D8E
+ *      to take that step. ---- */
+static void spc_05F6_steps(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x05F6:                                   /* MOV A,$04 */
+        spc->a = spc_read8(dp(0x04));  set_nz(spc->a);
+        spc_at(3);  spc_jump(0x05F8);  return;
+    case 0x05F8:                                   /* BEQ $060C */
+        if (spc->z) { spc_at(4);  spc_jump(0x060C); }
+        else        { spc_at(2);  spc_jump(0x05FA); }
+        return;
+    case 0x05FA:                                   /* MOV X,#$00 */
+        spc->x = 0x00;  set_nz(0x00);
+        spc_at(2);  spc_jump(0x05FC);  return;
+    case 0x05FC:                                   /* MOV $47,#$01 */
+        spc_read8(dp(0x47));                       /* read before write */
+        spc_write8(dp(0x47), 0x01);
+        spc_at(5);  spc_jump(0x05FF);  return;
+    case 0x05FF:                                   /* MOV A,$31+X */
+        spc->a = spc_read8(dp((uint8_t)(0x31 + spc->x)));  set_nz(spc->a);
+        spc_at(4);  spc_jump(0x0601);  return;
+    case 0x0601:                                   /* BEQ $0606 */
+        if (spc->z) { spc_at(4);  spc_jump(0x0606); }
+        else        { spc_at(2);  spc_jump(0x0603); }
+        return;
+    case 0x0603:  spc_call_handover(0, 0x0D8E, 0x0606);  return;
+    case 0x0606:                                   /* INC X */
+        spc->x = (uint8_t)(spc->x + 1);  set_nz(spc->x);
+        spc_at(2);  spc_jump(0x0607);  return;
+    case 0x0607:                                   /* INC X */
+        spc->x = (uint8_t)(spc->x + 1);  set_nz(spc->x);
+        spc_at(2);  spc_jump(0x0608);  return;
+    case 0x0608: {                                 /* ASL $47 */
+        uint16_t at = dp(0x47);
+        uint8_t v = spc_read8(at);
+        spc->c = (v & 0x80) != 0;
+        v = (uint8_t)(v << 1);
+        spc_write8(at, v);  set_nz(v);
+        spc_at(4);  spc_jump(0x060A);  return; }
+    case 0x060A:                                   /* BNE $05FF */
+        if (!spc->z) { spc_at(4);  spc_jump(0x05FF); }
+        else         { spc_at(2);  spc_jump(0x060C); }
+        return;
+    default: return;
+    }
+}
+
+/* ---- $060C and $060F: both ways back to the top of the tick. ---- */
+static void spc_060C_again(void) {
+    Spc *spc = spc_cpu();
+    switch (spc->pc) {
+    case 0x060C:  spc_at(3);  spc_jump(0x0544);  return;
+    case 0x060F:  spc_at(3);  spc_jump(0x0544);  return;
+    default: return;
+    }
+}
 
 void spc_funcs_register_all(void) {
     spc_func_register(0x13EE, spc_13EE);
@@ -3120,19 +3438,48 @@ void spc_funcs_register_all(void) {
     spc_func_register(0x0CB5, spc_0CB5);
     spc_func_register(0x076C, spc_076C);
     spc_func_register(0x0500, spc_0500);
-    spc_func_register(0x0544, spc_0544);
-    /* $054A, $0568 and $0577 are translated below and deliberately not
-     * registered. Each is right -- the state they leave is identical to the
-     * chip's down to the flags and the stack pointer, and $0568 was measured
-     * at exactly 29 cycles a call over 23579 calls -- but registering any of
-     * them shifts the sound by about 14 chip cycles, and the reason is not
-     * in the code. apu_runCycles() hands the two processors their turns
-     * between instructions of the chip, so nine instructions translated as
-     * one routine is one turn where the chip had nine. Cut into nine pieces
-     * of one instruction each, the very same C gives sound that is bit for
-     * bit identical; as one routine it does not. Which way to go with that
-     * is a question about the project, not about these three routines, so
-     * they wait here until it is answered. See docs/SOUND_DRIVER.md. */
+    /* ---- the tick loop. Every instruction boundary is an entry, because
+     *      in this loop the boundaries carry the timing; the block comment
+     *      above spc_0544_tick has the measurement. The first address of
+     *      each row is the block's name, the rest are its other entries. ---- */
+    {
+        static const uint16_t tick[]    = { 0x0544, 0x0541, 0x0546, 0x0548, 0 };
+        static const uint16_t mixer[]   = { 0x054A, 0x054C, 0x054E, 0x0550, 0x0553,
+                                            0x0555, 0x0558, 0x055B, 0x055E, 0x0561,
+                                            0x0562, 0x0563, 0x0566, 0 };
+        static const uint16_t stir[]    = { 0x0568, 0x056A, 0x056C, 0x056E, 0x0570,
+                                            0x0571, 0x0572, 0x0573, 0x0575, 0 };
+        static const uint16_t beat[]    = { 0x0577, 0x057A, 0x057C, 0x057D, 0x057F,
+                                            0x0580, 0x0581, 0x0583, 0x0585, 0x0587, 0 };
+        static const uint16_t voices[]  = { 0x0594, 0x0597, 0x0599, 0x059B, 0x059D,
+                                            0x05A0, 0x05A2, 0x05A5, 0x05A8, 0x05AB,
+                                            0x05AD, 0x05B0, 0x05B3, 0x05B6, 0 };
+        static const uint16_t voices2[] = { 0x05B9, 0x05BC, 0x05BE, 0x05C1, 0x05C4,
+                                            0x05C7, 0x05C9, 0x05CC, 0x05CF, 0 };
+        static const uint16_t third[]   = { 0x05D2, 0x05D4, 0x05D7, 0x05DA, 0x05DD,
+                                            0x05DF, 0 };
+        static const uint16_t tempo[]   = { 0x05E1, 0x05E3, 0x05E4, 0x05E5, 0x05E6,
+                                            0x05E8, 0x05EA, 0 };
+        static const uint16_t idle[]    = { 0x05EC, 0x05EF, 0x05F1, 0x05F4, 0 };
+        static const uint16_t steps[]   = { 0x05F6, 0x05F8, 0x05FA, 0x05FC, 0x05FF,
+                                            0x0601, 0x0603, 0x0606, 0x0607, 0x0608,
+                                            0x060A, 0 };
+        static const uint16_t again[]   = { 0x060C, 0x060F, 0 };
+        static const struct { const uint16_t *at; spc_func_t fn; } blocks[] = {
+            { tick,    spc_0544_tick   }, { mixer,   spc_054A_mixer  },
+            { stir,    spc_0568_stir   }, { beat,    spc_0577_beat   },
+            { voices,  spc_0594_voices }, { voices2, spc_05B9_voices },
+            { third,   spc_05D2_third  }, { tempo,   spc_05E1_tempo  },
+            { idle,    spc_05EC_idle   }, { steps,   spc_05F6_steps  },
+            { again,   spc_060C_again  },
+        };
+        for (unsigned b = 0; b < sizeof blocks / sizeof *blocks; b++) {
+            const uint16_t *at = blocks[b].at;
+            spc_func_register(at[0], blocks[b].fn);
+            for (unsigned i = 1; at[i]; i++)
+                spc_func_register_part(at[0], at[i], blocks[b].fn);
+        }
+    }
     spc_func_register(0x07CD, spc_07CD);
     spc_func_register_part(0x07CD, 0x07DB, spc_07DB);
     spc_func_register_part(0x07CD, 0x07F6, spc_07F6);
