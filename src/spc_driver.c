@@ -3460,6 +3460,488 @@ static void spc_0EB2_upload(void) {
     }
 }
 
+/* MOV [d]+Y,A: the pointer lives in the direct page, Y indexes past it.
+ * Everything this driver reaches that way is ordinary memory, so the write
+ * needs no placing on a particular cycle. */
+static void movs_idy(uint8_t ptr_off) {
+    Spc *spc = spc_cpu();
+    uint16_t at = (uint16_t)(read_dp16(ptr_off) + spc->y);
+    spc_read8(at);
+    spc_write8(at, spc->a);
+}
+
+/* ---- $2442: ask $118F whether this is a fresh tick. If it is not there is
+ *      nothing to do; if it is, $1260 takes it from here. ---- */
+static void spc_2442(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc_at(t + 6);  spc_call(0x118F);                        t += 8;
+    if (spc->z) {                                  /* BEQ $2448 */
+        spc_at(t + 4 + 3);                         /* and JMP $1260 */
+        spc_jump(0x1260);
+        return;
+    }
+    spc_finish(t + 2 + 5);                         /* RET */
+}
+
+/* ---- $245A: the body the three entries below share. By the time it runs,
+ *      $2A/$2B point at the voice's block, X holds its number, A and Y its
+ *      two masks and $20 its step. The body writes those into the mixer's
+ *      scratch at $04D6, $04D7 and $04DF, then looks at $04B0+X: zero means
+ *      the voice has nothing to play, and the work goes to $12A0 by way of
+ *      $24B1; anything else and the tick is handed to $1260, or dropped if
+ *      $118F says it is not a fresh one. ---- */
+static void body_245A(unsigned t) {
+    Spc *spc = spc_cpu();
+    spc_read8(0x04D6);  spc_write8(0x04D6, spc->a);          t += 5;
+    spc->a = spc->y;  set_nz(spc->a);                        t += 2;
+    spc_read8(0x04D7);  spc_write8(0x04D7, spc->a);          t += 5;
+    spc->a = spc_read8(dp(0x20));  set_nz(spc->a);           t += 3;
+    spc_read8(0x04DF);  spc_write8(0x04DF, spc->a);          t += 5;
+    spc_read8(dp(0x2E));  spc_write8(dp(0x2E), spc->x);      t += 4;
+    spc->a = spc_read8((uint16_t)(0x04B0 + spc->x));
+    set_nz(spc->a);                                          t += 5;
+    spc_read8(dp(0x2D));  spc_write8(dp(0x2D), spc->a);      t += 4;
+    if (!spc->z) {                                 /* BEQ $247E not taken */
+        t += 2;
+        {   uint16_t at = (uint16_t)(0x04B4 + spc->x);
+            spc_read8(at);  spc_write8(at, spc->a);  }       t += 6;
+        spc_read8(dp(0x20));  spc_write8(dp(0x20), spc->a);  t += 4;
+        spc->a = spc_read8(dp(0x2A));  set_nz(spc->a);       t += 3;
+        spc->y = spc_read8(dp(0x2B));  set_nz(spc->y);       t += 3;
+        spc_at(t + 6);  spc_call(0x24B1);                    t += 8;
+        spc_at(t + 3);
+        spc_jump(0x12A0);
+        return;
+    }
+    t += 4;                                        /* BEQ $247E taken */
+    spc->a = spc_read8((uint16_t)(0x04B4 + spc->x));
+    set_nz(spc->a);                                          t += 5;
+    cmp_a(0x00);                                             t += 2;
+    if (spc->z) {                                  /* BNE $2486 not taken */
+        spc_finish(t + 2 + 5);                     /* RET */
+        return;
+    }
+    t += 4;
+    spc_at(t + 6);  spc_call(0x118F);                        t += 8;
+    if (!spc->z) {                                 /* BEQ $248C not taken */
+        spc_finish(t + 2 + 5);                     /* RET */
+        return;
+    }
+    spc_at(t + 4 + 3);                             /* and JMP $1260 */
+    spc_jump(0x1260);
+}
+
+/* ---- $244B, $248F and $24A0: three ways in, one body. Each names its own
+ *      voice and falls into $245A -- the first by walking into it, the two
+ *      others by a branch that is always taken, since the MOV Y,#imm just
+ *      above it leaves a value that is never zero. ---- */
+static void spc_244B(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc_read8(dp(0x2A));  spc_write8(dp(0x2A), 0x78);        t += 5;
+    spc_read8(dp(0x2B));  spc_write8(dp(0x2B), 0x04);        t += 5;
+    spc->x = 0x03;  set_nz(0x03);                            t += 2;
+    spc->a = 0x7F;  set_nz(0x7F);                            t += 2;
+    spc->y = 0x80;  set_nz(0x80);                            t += 2;
+    spc_read8(dp(0x20));  spc_write8(dp(0x20), 0x0E);        t += 5;
+    body_245A(t);
+}
+
+static void spc_248F(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc_read8(dp(0x2A));  spc_write8(dp(0x2A), 0x68);        t += 5;
+    spc_read8(dp(0x2B));  spc_write8(dp(0x2B), 0x04);        t += 5;
+    spc->x = 0x01;  set_nz(0x01);                            t += 2;
+    spc->a = 0xDF;  set_nz(0xDF);                            t += 2;
+    spc->y = 0x20;  set_nz(0x20);                            t += 2;
+    spc_read8(dp(0x20));  spc_write8(dp(0x20), 0x0A);        t += 5;
+    if (spc->z) {                                  /* BNE $245A: Y is $20,
+                                                    * so never */
+        spc_at(t + 2);
+        spc_jump(0x24A0);
+        return;
+    }
+    t += 4;
+    body_245A(t);
+}
+
+static void spc_24A0(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc_read8(dp(0x2A));  spc_write8(dp(0x2A), 0x70);        t += 5;
+    spc_read8(dp(0x2B));  spc_write8(dp(0x2B), 0x04);        t += 5;
+    spc->x = 0x02;  set_nz(0x02);                            t += 2;
+    spc->a = 0xBF;  set_nz(0xBF);                            t += 2;
+    spc->y = 0x40;  set_nz(0x40);                            t += 2;
+    spc_read8(dp(0x20));  spc_write8(dp(0x20), 0x0C);        t += 5;
+    if (spc->z) {                                  /* BNE $245A: Y is $40,
+                                                    * so never */
+        spc_at(t + 2);
+        spc_jump(0x24B1);
+        return;
+    }
+    t += 4;
+    body_245A(t);
+}
+
+/* ---- $24B1: build the voice's eight-byte message for the main processor
+ *      at the word in $22. The step in $20 splits into a high nibble that
+ *      picks a row of the tables from $254C up, and a low nibble that picks
+ *      a column; $04AF carries the row it settled on. The last byte depends
+ *      on that row: most rows send it straight through, $1E, $10 and $1B
+ *      have their own answers. ---- */
+static void spc_24B1(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc_push8(spc->a);                                       t += 4;
+    spc_push8(spc->x);                                       t += 4;
+    spc_push8(spc->y);                                       t += 4;
+    movw_out(0x22);                                          t += 5;
+    spc->a = 0x00;  set_nz(0x00);                            t += 2;
+    spc_read8(0x04AF);  spc_write8(0x04AF, spc->a);          t += 5;
+    spc->y = 0x02;  set_nz(0x02);                            t += 2;
+    spc->a = spc_read8(dp(0x20));  set_nz(spc->a);           t += 3;
+    for (int i = 0; i < 4; i++) { lsr_a();                   t += 2; }
+    spc->x = spc->a;  set_nz(spc->x);                        t += 2;
+    cmp_a(0x00);                                             t += 2;
+    if (spc->z) {                                  /* BNE $24DB not taken */
+        t += 2;
+        spc->a = spc_read8(dp(0x20));  set_nz(spc->a);       t += 3;
+        spc->c = false;                                      t += 2;
+        adc_a(0x0F);                                         t += 2;
+        spc->x = spc->a;  set_nz(spc->x);                     t += 2;
+        spc_read8(0x04AF);  spc_write8(0x04AF, spc->a);      t += 5;
+        cmp_a(0x0C);                                         t += 2;
+        if (spc->z) {                              /* BNE $24DB not taken */
+            t += 2;
+            spc_at(t + 6);  spc_call(0x1244);                t += 8;
+            spc_at(t + 6);  spc_call(0x1236);                t += 8;
+        } else {
+            t += 4;
+        }
+    } else {
+        t += 4;
+    }
+    spc->x = (uint8_t)(spc->x - 1);  set_nz(spc->x);          t += 2;
+    spc_read8(dp(0x28));  spc_write8(dp(0x28), spc->x);      t += 4;
+    spc->a = spc_read8((uint16_t)(0x254C + spc->x));
+    set_nz(spc->a);                                          t += 5;
+    movs_idy(0x22);                                          t += 7;
+    spc->y = (uint8_t)(spc->y + 1);  set_nz(spc->y);         t += 2;
+    spc->a = spc_read8((uint16_t)(0x256A + spc->x));
+    set_nz(spc->a);                                          t += 5;
+    movs_idy(0x22);                                          t += 7;
+    spc->y = (uint8_t)(spc->y + 1);  set_nz(spc->y);         t += 2;
+    spc->a = spc_read8((uint16_t)(0x2588 + spc->x));
+    set_nz(spc->a);                                          t += 5;
+    movs_idy(0x22);                                          t += 7;
+    spc->y = (uint8_t)(spc->y + 1);  set_nz(spc->y);         t += 2;
+    spc->a = spc_read8((uint16_t)(0x25A6 + spc->x));
+    set_nz(spc->a);                                          t += 5;
+    spc_read8(dp(0x21));  spc_write8(dp(0x21), spc->a);      t += 4;
+    spc->a = spc_read8(dp(0x20));  set_nz(spc->a);           t += 3;
+    spc->a &= 0x0F;  set_nz(spc->a);                         t += 2;
+    spc->x = spc->a;  set_nz(spc->x);                        t += 2;
+    spc->x = (uint8_t)(spc->x - 1);  set_nz(spc->x);         t += 2;
+    spc_read8(dp(0x29));  spc_write8(dp(0x29), spc->a);      t += 4;
+    spc->a = spc->x;  set_nz(spc->a);                        t += 2;
+    spc->c = false;                                          t += 2;
+    adc_a(spc_read8(dp(0x21)));                              t += 3;
+    spc->x = spc->a;  set_nz(spc->x);                        t += 2;
+    spc->a = spc_read8((uint16_t)(0x25C4 + spc->x));
+    set_nz(spc->a);                                          t += 5;
+    movs_idy(0x22);                                          t += 7;
+    spc->y = (uint8_t)(spc->y + 1);  set_nz(spc->y);         t += 2;
+    spc->x = spc_read8(dp(0x28));  set_nz(spc->x);           t += 3;
+    spc->a = spc_read8((uint16_t)(0x2687 + spc->x));
+    set_nz(spc->a);                                          t += 5;
+    movs_idy(0x22);                                          t += 7;
+    cmp_x(0x0C);                                             t += 2;
+    if (spc->z) {                                  /* BNE $251F not taken */
+        t += 2;
+        spc->a = spc_read8(dp(0x29));  set_nz(spc->a);       t += 3;
+        cmp_a(0x07);                                         t += 2;
+        if (spc->c) {                              /* BCC $251F not taken */
+            t += 2;
+            spc->a = 0x10;  set_nz(0x10);                    t += 2;
+            spc->y = 0x02;  set_nz(0x02);                    t += 2;
+            movs_idy(0x22);                                  t += 7;
+        } else {
+            t += 4;
+        }
+    } else {
+        t += 4;
+    }
+    spc->y = 0x00;  set_nz(0x00);                            t += 2;
+    spc->a = spc_read8(0x04AF);  set_nz(spc->a);             t += 4;
+    if (!spc->z) {                                 /* BNE $2534 */
+        t += 4;
+        cmp_a(0x1E);                                         t += 2;
+        if (spc->z) {                              /* BEQ $2544 */
+            t += 4;
+            spc->a = 0x30;  set_nz(0x30);                    t += 2;
+            t += 4;                                /* BNE $2528, always */
+        } else {
+            t += 2;
+            cmp_a(0x10);                                     t += 2;
+            bool to48 = spc->z;
+            if (to48) { t += 4; }
+            else {
+                t += 2;
+                cmp_a(0x1B);                                 t += 2;
+                if (spc->z) { t += 4;  to48 = true; }
+                else {
+                    t += 2;
+                    spc->a = 0x19;  set_nz(0x19);            t += 2;
+                    t += 4;                        /* BNE $2528, always */
+                }
+            }
+            if (to48) {                            /* $2548 */
+                spc->a = 0x30;  set_nz(0x30);                t += 2;
+                t += 4;                            /* BNE $2528, always */
+            }
+        }
+    } else {
+        t += 2;
+        spc->a = 0x32;  set_nz(0x32);                        t += 2;
+    }
+    movs_idy(0x22);                                          t += 7;
+    spc->y = (uint8_t)(spc->y + 1);  set_nz(spc->y);         t += 2;
+    spc->a = spc_read8((uint16_t)(0x26A5 + spc->x));
+    set_nz(spc->a);                                          t += 5;
+    movs_idy(0x22);                                          t += 7;
+    spc->y = spc_pop8();                                     t += 4;
+    spc->x = spc_pop8();                                     t += 4;
+    spc->a = spc_pop8();                                     t += 4;
+    spc_finish(t + 5);                             /* RET */
+}
+
+/* SET1 and CLR1 on a direct-page byte: read, change the one bit, write. */
+static void bit_dp(uint8_t offset, int bit, bool set) {
+    uint16_t at = dp(offset);
+    uint8_t v = spc_read8(at);
+    v = set ? (uint8_t)(v | (1u << bit)) : (uint8_t)(v & ~(1u << bit));
+    spc_write8(at, v);
+}
+
+/* ---- $1252: the third of a family with $1236 and $1244 -- the same six
+ *      instructions on bit 7 instead of 5 or 6, and $04B7 instead of $04B5
+ *      or $04B6. One per voice of the three the tick loop asks about. ---- */
+static void spc_1252(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    bit_dp(0x1A, 7, false);                                  t += 4;
+    bit_dp(0x46, 7, true);                                   t += 4;
+    bit_dp(0x47, 7, true);                                   t += 4;
+    bit_dp(0x5E, 7, true);                                   t += 4;
+    spc->a = 0x00;  set_nz(0x00);                            t += 2;
+    spc_read8(0x04B7);  spc_write8(0x04B7, spc->a);          t += 5;
+    spc_finish(t + 5);                             /* RET */
+}
+
+/* ---- $1260: the voice is stopping. $04D6 masks its bit out of $1A and
+ *      $04D7 puts it back into the three key-on words at $46, $47 and $5E;
+ *      then its two table rows are copied into the pattern at $0321 and
+ *      $0351, $0C44 and $093E are told, and its two slots at $04B4 and
+ *      $04C8 are cleared. ---- */
+static void spc_1260(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc->a = spc_read8(0x04DF);  set_nz(spc->a);             t += 4;
+    spc->x = spc->a;  set_nz(spc->x);                        t += 2;
+    spc->a = spc_read8(dp(0x1A));  set_nz(spc->a);           t += 3;
+    spc->a &= spc_read8(0x04D6);  set_nz(spc->a);            t += 4;
+    spc_read8(dp(0x1A));  spc_write8(dp(0x1A), spc->a);      t += 4;
+    {   static const uint8_t keyon[] = { 0x46, 0x47, 0x5E };
+        for (int i = 0; i < 3; i++) {
+            spc->a = spc_read8(dp(keyon[i]));  set_nz(spc->a);        t += 3;
+            spc->a |= spc_read8(0x04D7);  set_nz(spc->a);             t += 4;
+            spc_read8(dp(keyon[i]));
+            spc_write8(dp(keyon[i]), spc->a);                         t += 4;
+        }   }
+    spc->a = spc_read8((uint16_t)(0x04E0 + spc->x));  set_nz(spc->a); t += 5;
+    {   uint16_t at = (uint16_t)(0x0321 + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }                    t += 6;
+    spc->a = spc_read8((uint16_t)(0x04F0 + spc->x));  set_nz(spc->a); t += 5;
+    {   uint16_t at = (uint16_t)(0x0351 + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }                    t += 6;
+    spc_at(t + 6);  spc_call(0x0C44);                        t += 8;
+    spc->a = spc_read8((uint16_t)(0x0211 + spc->x));  set_nz(spc->a); t += 5;
+    spc_at(t + 6);  spc_call(0x093E);                        t += 8;
+    spc->x = spc_read8(dp(0x2E));  set_nz(spc->x);           t += 3;
+    spc->a = 0x00;  set_nz(0x00);                            t += 2;
+    {   uint16_t at = (uint16_t)(0x04B4 + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }                    t += 6;
+    {   uint16_t at = (uint16_t)(0x04C8 + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }                    t += 6;
+    spc_finish(t + 5);                             /* RET */
+}
+
+/* ---- $12BF-$1300: the tail three entries share. $1301 takes the first two
+ *      bytes of the message at $22, then seven more are copied from [$22] to
+ *      the voice's own block at [$20], the voice's bit goes back into $1A
+ *      and $46, and nine slots spread across the page are cleared before
+ *      $04B4+X is set from $2D. ---- */
+static void body_12BF(unsigned t) {
+    Spc *spc = spc_cpu();
+    spc_at(t + 6);  spc_call(0x1301);                        t += 8;
+    spc_write8(dp(0x20), spc_read8(dp(0x2A)));     /* MOV $20,$2A -- no read
+                                                    * of the destination */  t += 5;
+    spc_write8(dp(0x21), spc_read8(dp(0x2B)));                            t += 5;
+    spc->y = 0x00;  set_nz(0x00);                            t += 2;
+    for (;;) {                                     /* seven bytes across */
+        spc->a = spc_read8((uint16_t)(read_dp16(0x22) + spc->y));
+        set_nz(spc->a);                                      t += 6;
+        movs_idy(0x20);                                      t += 7;
+        spc->y = (uint8_t)(spc->y + 1);  set_nz(spc->y);     t += 2;
+        cmp_y(0x07);                                         t += 2;
+        if (!spc->z) { t += 4; continue; }          /* BNE $12CA */
+        t += 2;
+        break;
+    }
+    spc->a = spc_read8(dp(0x1A));  set_nz(spc->a);           t += 3;
+    spc->a |= spc_read8(0x04D7);  set_nz(spc->a);            t += 4;
+    spc_read8(dp(0x1A));  spc_write8(dp(0x1A), spc->a);      t += 4;
+    spc->a = spc_read8(dp(0x46));  set_nz(spc->a);           t += 3;
+    spc->a |= spc_read8(0x04D7);  set_nz(spc->a);            t += 4;
+    spc_read8(dp(0x46));  spc_write8(dp(0x46), spc->a);      t += 4;
+    spc->a = spc_read8(0x04D7);  set_nz(spc->a);   /* read and thrown away,
+                                                    * but the chip pays */  t += 4;
+    spc->a = 0x00;  set_nz(0x00);                            t += 2;
+    {   uint16_t at = (uint16_t)(0x04B8 + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }                    t += 6;
+    {   static const uint8_t dpx[] = { 0xD0, 0xD4, 0xD8 };
+        for (int i = 0; i < 3; i++) {
+            uint16_t at = dp((uint8_t)(dpx[i] + spc->x));
+            spc_read8(at);  spc_write8(at, spc->a);                   t += 5;
+        }   }
+    {   static const uint16_t abx[] = { 0x049C, 0x04B0, 0x0450, 0x0454 };
+        for (int i = 0; i < 4; i++) {
+            uint16_t at = (uint16_t)(abx[i] + spc->x);
+            spc_read8(at);  spc_write8(at, spc->a);                   t += 6;
+        }   }
+    spc->a = spc_read8(dp(0x2D));  set_nz(spc->a);           t += 3;
+    {   uint16_t at = (uint16_t)(0x04B4 + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }                    t += 6;
+    spc_finish(t + 5);                             /* RET */
+}
+
+/* $12BA and $12BC: pick the voice up again and clear $04CC+X. */
+static void path_12BA(unsigned t) {
+    Spc *spc = spc_cpu();
+    spc->x = spc_read8(dp(0x2E));  set_nz(spc->x);           t += 3;
+    {   uint16_t at = (uint16_t)(0x04CC + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }                    t += 6;
+    body_12BF(t);
+}
+
+/* ---- $12A0: the voice has a message waiting. Its address arrives in YA
+ *      and is put down at $22; $04CC+X and $04C8+X are cleared, and the
+ *      shared tail does the rest. ---- */
+static void spc_12A0(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    movw_out(0x22);                                          t += 5;
+    spc->a = 0x00;  set_nz(0x00);                            t += 2;
+    spc->x = spc_read8(dp(0x2E));  set_nz(spc->x);           t += 3;
+    {   uint16_t at = (uint16_t)(0x04CC + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }                    t += 6;
+    {   uint16_t at = (uint16_t)(0x04C8 + spc->x);
+        spc_read8(at);  spc_write8(at, spc->a);  }                    t += 6;
+    body_12BF(t + 3);                              /* JMP $12BF */
+}
+
+/* ---- $12AF: the same, but the voice's number is kept at $48 first, and a
+ *      zero there means the message is taken as empty. ---- */
+static void spc_12AF(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    movw_out(0x22);                                          t += 5;
+    spc->a = spc->x;  set_nz(spc->a);                        t += 2;
+    spc_read8(dp(0x48));  spc_write8(dp(0x48), spc->a);      t += 4;
+    if (!spc->z) {                                 /* BNE $12BA */
+        path_12BA(t + 4);
+        return;
+    }
+    t += 2;
+    spc_at(t);
+    spc_jump(0x12B6);
+}
+
+/* ---- $12B6: the plain way in -- the address in YA, nothing else. ---- */
+static void spc_12B6(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    movw_out(0x22);                                          t += 5;
+    spc->a = 0x00;  set_nz(0x00);                            t += 2;
+    path_12BA(t);
+}
+
+/* ---- $19C5: a table entry that does nothing but come back. Several of the
+ *      driver's jump tables point here for a step with no work. ---- */
+static void spc_19C5(void) {
+    spc_finish(5);                                 /* RET */
+}
+
+/* ---- $19C6: stop voice 7. Two kinds of step, $29 and $21, are left alone;
+ *      anything else has $074F run twice over $70 and $71, bit 7 cleared in
+ *      $1A and set in the three key-on words, and $04B7 cleared.
+ *
+ *      Reached through the table at $14C8, not by a call, which is why it
+ *      shows up in no scenario's list of call targets. ---- */
+static void spc_19C6(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc->a = spc_read8(0x04B7);  set_nz(spc->a);             t += 4;
+    cmp_a(0x29);                                             t += 2;
+    if (spc->z) { spc_finish(t + 4 + 5); return; }  /* BEQ $19C5 -> RET */
+    t += 2;
+    cmp_a(0x21);                                             t += 2;
+    if (spc->z) { spc_finish(t + 4 + 5); return; }  /* BEQ $19C5 -> RET */
+    t += 2;
+    spc->a = 0x01;  set_nz(0x01);                            t += 2;
+    spc->y = 0x70;  set_nz(0x70);                            t += 2;
+    spc_at(t + 6);  spc_call(0x074F);                        t += 8;
+    spc->y = (uint8_t)(spc->y + 1);  set_nz(spc->y);         t += 2;
+    spc_at(t + 6);  spc_call(0x074F);                        t += 8;
+    bit_dp(0x1A, 7, false);                                  t += 4;
+    bit_dp(0x46, 7, true);                                   t += 4;
+    bit_dp(0x47, 7, true);                                   t += 4;
+    bit_dp(0x5E, 7, true);                                   t += 4;
+    spc->x = spc_read8(dp(0x2E));  set_nz(spc->x);           t += 3;
+    spc->a = 0x00;  set_nz(0x00);                            t += 2;
+    spc_read8(0x04B7);  spc_write8(0x04B7, spc->a);          t += 5;
+    spc_finish(t + 5);                             /* RET */
+}
+
+/* ---- $19EC: the twin of $2442 -- ask $118F whether the tick is fresh, and
+ *      hand over to $1260 if it is. Reached through the tables around
+ *      $16B2. ---- */
+static void spc_19EC(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc_at(t + 6);  spc_call(0x118F);                        t += 8;
+    if (spc->z) {                                  /* BEQ $19F2 */
+        spc_at(t + 4 + 3);                         /* and JMP $1260 */
+        spc_jump(0x1260);
+        return;
+    }
+    spc_finish(t + 2 + 5);                         /* RET */
+}
+
+/* ---- $19F5: point $12A0 at the message that sits at $19FC, just past this
+ *      instruction. Reached through the table at $16A0. ---- */
+static void spc_19F5(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc->a = 0xFC;  set_nz(0xFC);                            t += 2;
+    spc->y = 0x19;  set_nz(0x19);                            t += 2;
+    spc_at(t + 3);
+    spc_jump(0x12A0);
+}
+
 void spc_funcs_register_all(void) {
     spc_func_register(0x13EE, spc_13EE);
     spc_func_register(0x13F1, spc_13F1);
@@ -3517,6 +3999,20 @@ void spc_funcs_register_all(void) {
     spc_func_register(0x0D8E, spc_0D8E);
     spc_func_register(0x0CB5, spc_0CB5);
     spc_func_register(0x076C, spc_076C);
+    spc_func_register(0x19C5, spc_19C5);
+    spc_func_register(0x19C6, spc_19C6);
+    spc_func_register(0x19EC, spc_19EC);
+    spc_func_register(0x19F5, spc_19F5);
+    spc_func_register(0x1252, spc_1252);
+    spc_func_register(0x1260, spc_1260);
+    spc_func_register(0x12A0, spc_12A0);
+    spc_func_register(0x12AF, spc_12AF);
+    spc_func_register(0x12B6, spc_12B6);
+    spc_func_register(0x2442, spc_2442);
+    spc_func_register(0x244B, spc_244B);
+    spc_func_register(0x248F, spc_248F);
+    spc_func_register(0x24A0, spc_24A0);
+    spc_func_register(0x24B1, spc_24B1);
     spc_func_register(0x0500, spc_0500);
     /* ---- the blocks translated an instruction at a turn: the tick loop,
      *      and the upload handshake at $0EB2. Every instruction boundary is
