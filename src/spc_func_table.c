@@ -221,10 +221,40 @@ void spc_finish(unsigned cycles) {
     while (used++ < cycles) s_spc->idle(s_spc->mem, false);
 }
 
+/* SNESRECOMP_SPC_SPEND=<file>: how many cycles each translated routine has
+ * spent in all, beside how often it ran. Two runs that differ only in
+ * which routines are registered should spend the same, and the one whose
+ * total moved is the one that miscounted. */
+static unsigned long *s_spend, *s_spend_n;
+static const char *s_spendPath;
+
+static void spend_report(void) {
+    if (!s_spend || !s_spendPath) return;
+    FILE *f = fopen(s_spendPath, "w");
+    if (!f) return;
+    for (int i = 0; i < 0x10000; i++)
+        if (s_spend_n[i]) fprintf(f, "%04X %lu %lu\n", i, s_spend_n[i], s_spend[i]);
+    fclose(f);
+}
+
 static bool hook(Spc *spc) {
     s_spc = spc;
     spc_func_t fn = lookup(spc->pc);
     if (!fn) return false;
+    {
+        static int tried;
+        if (!tried) {
+            const char *p = getenv("SNESRECOMP_SPC_SPEND");
+            tried = 1;
+            if (p && *p) {
+                s_spend = calloc(0x10000, sizeof *s_spend);
+                s_spend_n = calloc(0x10000, sizeof *s_spend_n);
+                if (s_spend && s_spend_n) { s_spendPath = p; atexit(spend_report); }
+            }
+        }
+    }
+    uint16_t at = spc->pc;
+    unsigned long before = g_spc_tick_count;
     /* A routine can call another one, so both of these have to come back
      * as they were: the inner routine moves the entry mark, and without
      * restoring it the outer routine thinks it started much later and
@@ -236,6 +266,7 @@ static bool hook(Spc *spc) {
     fn();
     s_nested_ticks = outer_nested;
     s_entry_ticks = outer_entry;
+    if (s_spend) { s_spend[at] += g_spc_tick_count - before; s_spend_n[at]++; }
     return true;
 }
 

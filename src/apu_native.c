@@ -238,6 +238,7 @@ void apu_write(Apu* apu, uint16_t adr, uint8_t val) {
     apu->ram[adr] = val;         /* the registers sit over memory that keeps the value */
 }
 
+
 uint8_t apu_spcRead(void* mem, uint16_t adr) {
     Apu* apu = (Apu*)mem;
     apu_cycle(apu);              /* the cycle is spent, then the access happens */

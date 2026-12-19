@@ -2878,6 +2878,190 @@ next:                                                        /* $08CC */
     spc_jump(0x08D2);
 }
 
+/* ---- $0500: where the chip starts once the driver has been uploaded. It
+ *      sets its own stack, wipes the first $E0 bytes of the direct page,
+ *      and hands $1430 the slate to clear; then three volumes go to the
+ *      mixer through $074F, the timer is set to tick every 16 steps of its
+ *      divider, and the loop starts.
+ *      The two writes to $00F1 and the one to $00FA go on the cycle the
+ *      chip makes them: the first clears both pairs of communication ports,
+ *      which the main processor can see, and the others set the timer this
+ *      whole driver runs on. ---- */
+static void spc_0500(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    spc->p = false;                                          t += 2;
+    spc->x = 0xCF;  set_nz(0xCF);                            t += 2;
+    spc->sp = spc->x;                                        t += 2;
+    spc->a = 0x00;  set_nz(0x00);                            t += 2;
+    spc->x = spc->a;  set_nz(spc->x);                        t += 2;
+    for (;;) {                                     /* clear $00..$DF */
+        spc_write8(dp(spc->x), spc->a);                      t += 4;
+        spc->x = (uint8_t)(spc->x + 1);
+        cmp_x(0xE0);                                         t += 2;
+        if (spc->z) { t += 2; break; }                       /* BNE $0507 */
+        t += 4;
+    }
+    spc_at(t + 6);  spc_call(0x1430);                        t += 8;
+    spc->a = 0x55;  set_nz(0x55);                            t += 2;
+    spc_write8(dp(0x18), spc->a);                            t += 4;
+    spc_write8(dp(0x19), spc->a);                            t += 4;
+    spc->a = (uint8_t)(spc->a + 1);  set_nz(spc->a);         t += 2;
+    spc_at(t + 6);  spc_call(0x0AEA);                        t += 8;
+    {   uint16_t at = dp(0x48);                              /* SET1 $48.5 */
+        spc_write8(at, (uint8_t)(spc_read8(at) | 0x20));  }  t += 4;
+    spc->a = 0x70;  set_nz(0x70);                            t += 2;
+    spc->y = 0x0C;  set_nz(0x0C);                            t += 2;
+    spc_at(t + 6);  spc_call(0x074F);                        t += 8;
+    spc->y = 0x1C;  set_nz(0x1C);                            t += 2;
+    spc_at(t + 6);  spc_call(0x074F);                        t += 8;
+    spc->a = 0x6C;  set_nz(0x6C);                            t += 2;
+    spc->y = 0x5D;  set_nz(0x5D);                            t += 2;
+    spc_at(t + 6);  spc_call(0x074F);                        t += 8;
+    spc->a = 0xF0;  set_nz(0xF0);                            t += 2;
+    spc_at(t + 3);  spc_read8(0x00F1);             /* the ports are cleared */
+    spc_write8(0x00F1, spc->a);                              t += 5;
+    spc->a = 0x10;  set_nz(0x10);                            t += 2;
+    spc_at(t + 3);  spc_read8(0x00FA);             /* timer 0's target */
+    spc_write8(0x00FA, spc->a);                              t += 5;
+    spc_write8(dp(0x53), spc->a);                            t += 4;
+    spc->a = 0x01;  set_nz(0x01);                            t += 2;
+    spc_at(t + 3);  spc_read8(0x00F1);             /* and the timer is on */
+    spc_write8(0x00F1, spc->a);                              t += 5;
+    if (spc->z) {                                  /* BNE $0544: A is 1, so
+                                                    * this never happens */
+        spc_at(t + 2 + 3);
+        spc_jump(0x05EC);
+        return;
+    }
+    spc_at(t + 4);
+    spc_jump(0x0544);
+}
+
+/* ---- $0544: the top of the tick. When $1B says everything is muted the
+ *      whole round of voices is skipped and only $07CD is asked what the
+ *      main processor wants; otherwise Y is set to ten and the mixer's
+ *      registers are written. ---- */
+static void spc_0544(void) {
+    Spc *spc = spc_cpu();
+    spc->a = spc_read8(dp(0x1B));  set_nz(spc->a);
+    if (spc->a != 0) {                             /* BNE $0541 -> JMP $05EC */
+        spc_at(3 + 4 + 3);
+        spc_jump(0x05EC);
+        return;
+    }
+    spc->y = 0x0A;  set_nz(0x0A);
+    spc_at(3 + 2 + 2);
+    spc_jump(0x054A);
+}
+
+/* ---- $054A: ten of the mixer's registers, written from the two tables at
+ *      $0E65 and $0E6F -- the first says which register, the second where
+ *      in the direct page its value lives. Registers 6 through 10 are
+ *      written every tick; the first five only while $4C has not caught up
+ *      with $4D and its top bit is clear, which is how a song fades in.
+ *      Both writes go on the cycle the chip makes them, because the mixer
+ *      reads them on its own clock. ---- */
+static void spc_054A(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    for (;;) {
+        bool skip = false, write = false;
+        cmp_y(0x05);                                         t += 2;
+        if (spc->z) {
+            t += 4;                                          /* BEQ $0555 */
+        } else if (spc->c) {
+            t += 2 + 4;                                      /* BCS $0558 */
+            write = true;
+        } else {
+            t += 2 + 2;
+            {   uint8_t dst = spc_read8(dp(0x4C));           /* CMP $4C,$4D */
+                uint8_t src = spc_read8(dp(0x4D));
+                int r = dst + (uint8_t)(src ^ 0xff) + 1;
+                spc->c = r > 0xff;
+                set_nz((uint8_t)r);             }            t += 6;
+            if (!spc->z) { t += 4; skip = true; }            /* BNE $0566 */
+            else          { t += 2; }
+        }
+        if (!write && !skip) {                               /* $0555 */
+            if ((spc_read8(dp(0x4C)) & 0x80) != 0) { t += 7; skip = true; }
+            else                                   { t += 5; }
+        }
+        if (!skip) {                                         /* $0558 */
+            spc->a = spc_read8((uint16_t)(0x0E65 + spc->y));
+            set_nz(spc->a);                                  t += 5;
+            spc_at(t + 3);  spc_read8(0x00F2);
+            spc_write8(0x00F2, spc->a);                      t += 5;
+            spc->a = spc_read8((uint16_t)(0x0E6F + spc->y));
+            set_nz(spc->a);                                  t += 5;
+            spc->x = spc->a;  set_nz(spc->x);                t += 2;
+            spc->a = spc_read8(dp(spc->x));                  /* MOV A,(X) */
+            set_nz(spc->a);                                  t += 3;
+            spc_at(t + 3);  spc_read8(0x00F3);
+            spc_write8(0x00F3, spc->a);                      t += 5;
+        }
+        spc->y = (uint8_t)(spc->y - 1);            /* DBNZ Y sets no flags */
+        if (spc->y != 0) { t += 6; continue; }
+        t += 4;
+        break;
+    }
+    spc_at(t);
+    spc_jump(0x0568);
+}
+
+/* ---- $0568: stir the two bytes at $18 and $19. They are the driver's
+ *      source of chance -- the gnats and the animation lean on it -- and
+ *      the stirring is the oldest trick there is: exclusive-or the two,
+ *      shift twice, flip the carry and rotate it back through both. ---- */
+static void spc_0568(void) {
+    Spc *spc = spc_cpu();
+    spc_write8(dp(0x45), spc->y);
+    spc_write8(dp(0x46), spc->y);
+    spc->a = spc_read8(dp(0x18));   set_nz(spc->a);
+    spc->a ^= spc_read8(dp(0x19));  set_nz(spc->a);
+    for (int i = 0; i < 2; i++) {                            /* LSR A twice */
+        spc->c = (spc->a & 1) != 0;
+        spc->a >>= 1;
+        set_nz(spc->a);
+    }
+    spc->c = !spc->c;                                        /* NOTC */
+    for (int i = 0; i < 2; i++) {                            /* ROR $18, $19 */
+        uint16_t at = dp((uint8_t)(0x18 + i));
+        uint8_t v = spc_read8(at);
+        bool carry = (v & 1) != 0;
+        v = (uint8_t)((v >> 1) | (spc->c ? 0x80 : 0));
+        spc->c = carry;
+        spc_write8(at, v);
+        set_nz(v);
+    }
+    spc_at(4 + 4 + 3 + 3 + 2 + 2 + 3 + 4 + 4);               /* 29 */
+    spc_jump(0x0577);
+}
+
+/* ---- $0577: wait for the timer. This is the driver's heartbeat and by
+ *      far the busiest thing it does -- seven million turns of it over the
+ *      five scenarios. Reading $00FD clears the counter, so the loop reads
+ *      it until it finds something there, and what it finds is how many
+ *      ticks have gone by since the last round.
+ *      It can be translated at all because the clock it waits on is the
+ *      chip's own: every read spends a cycle, and the timer advances on
+ *      those same cycles. A wait on the other processor could not be
+ *      written this way -- see the boundary rule. ---- */
+static void spc_0577(void) {
+    Spc *spc = spc_cpu();
+    unsigned t = 0;
+    for (;;) {
+        spc_at(t + 3);
+        spc->y = spc_read8(0x00FD);
+        set_nz(spc->y);                                      t += 4;
+        if (spc->y != 0) { t += 2; break; }                  /* BEQ $0577 */
+        t += 4;
+    }
+    spc_at(t);
+    spc_jump(0x057C);
+}
+
+
 void spc_funcs_register_all(void) {
     spc_func_register(0x13EE, spc_13EE);
     spc_func_register(0x13F1, spc_13F1);
@@ -2935,6 +3119,20 @@ void spc_funcs_register_all(void) {
     spc_func_register(0x0D8E, spc_0D8E);
     spc_func_register(0x0CB5, spc_0CB5);
     spc_func_register(0x076C, spc_076C);
+    spc_func_register(0x0500, spc_0500);
+    spc_func_register(0x0544, spc_0544);
+    /* $054A, $0568 and $0577 are translated below and deliberately not
+     * registered. Each is right -- the state they leave is identical to the
+     * chip's down to the flags and the stack pointer, and $0568 was measured
+     * at exactly 29 cycles a call over 23579 calls -- but registering any of
+     * them shifts the sound by about 14 chip cycles, and the reason is not
+     * in the code. apu_runCycles() hands the two processors their turns
+     * between instructions of the chip, so nine instructions translated as
+     * one routine is one turn where the chip had nine. Cut into nine pieces
+     * of one instruction each, the very same C gives sound that is bit for
+     * bit identical; as one routine it does not. Which way to go with that
+     * is a question about the project, not about these three routines, so
+     * they wait here until it is answered. See docs/SOUND_DRIVER.md. */
     spc_func_register(0x07CD, spc_07CD);
     spc_func_register_part(0x07CD, 0x07DB, spc_07DB);
     spc_func_register_part(0x07CD, 0x07F6, spc_07F6);
